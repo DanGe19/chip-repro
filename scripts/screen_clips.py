@@ -1,11 +1,12 @@
-"""筛掉"骨盆后仰/前倾过大"的参考片段（典型：人半坐在 TRUMANS 没追踪的家具上）。
+"""筛掉"半坐/靠着隐形家具"的参考片段（TRUMANS 不追踪家具，人坐在凳子上时骨盆高度不低、但脚伸在身体前面）。
 
-    python scripts/screen_clips.py --root /data/robot_clips [--tilt-p95 25] [--tilt-mean 15]
+    python scripts/screen_clips.py --root /data/robot_clips --sources trumans [--offset-p95 0.35] [--offset-mean 0.25] [--dry-run]
 
-对 index.csv 里每条片段算骨盆倾角（骨盆 z 轴与世界竖直方向的夹角）：
-  - 打印倾角分布直方图；
-  - 把 p95 倾角 > --tilt-p95 或 平均倾角 > --tilt-mean 的片段写进 ``<root>/exclude.txt``（一行一个 clip_id）；
-  - 把每条片段的统计写进 ``<root>/clip_stats.csv``。
+判据：骨盆在地面上的投影到两脚中点的水平距离 d（米）。走路/站立时脚在骨盆正下方（d 小），
+半坐时脚在前方很远（d 大）。对每条片段算 d 的均值和 p95：
+  - 打印分布直方图；
+  - 把 p95 > --offset-p95 或 均值 > --offset-mean 的片段写进 ``<root>/exclude.txt``（一行一个 clip_id）；
+  - 每条片段的统计写进 ``<root>/clip_stats.csv``（也顺带记录骨盆倾角，仅供参考：G1 骨盆系本身不竖直，倾角不能当判据）。
 G1ImitationEnv 读取 motion_dir/exclude.txt 自动跳过这些片段。
 """
 from __future__ import annotations
@@ -25,12 +26,33 @@ def pelvis_tilt_deg(root_rot_xyzw: np.ndarray) -> np.ndarray:
     return np.degrees(np.arccos(np.clip(up_z, -1.0, 1.0)))
 
 
+def quat_rotate_xyzw(q: np.ndarray, v: np.ndarray) -> np.ndarray:
+    """q (T,4) xyzw, v (T,B,3) → (T,B,3)。"""
+    u, w = q[:, None, :3], q[:, None, 3:4]
+    return v + 2.0 * np.cross(u, np.cross(u, v) + w * v)
+
+
+def feet_offset_m(d, root_pos: np.ndarray, root_rot: np.ndarray) -> np.ndarray | None:
+    """骨盆水平投影到两脚中点的距离 (T,)。没有 body_pos 时返回 None。"""
+    if "body_pos" not in d.files or d["body_pos"] is None or d["body_pos"].ndim != 3:
+        return None
+    names = [str(n) for n in d["body_names"]]
+    feet = [i for i, n in enumerate(names) if "ankle_roll" in n] or [i for i, n in enumerate(names) if "ankle" in n or "foot" in n]
+    if len(feet) < 2:
+        return None
+    local = np.asarray(d["body_pos"], dtype=np.float64)[:, feet[:2]]
+    world = root_pos[:, None, :] + quat_rotate_xyzw(root_rot, local)
+    mid = world.mean(1)
+    return np.linalg.norm(mid[:, :2] - root_pos[:, :2], axis=1)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", type=Path, default=Path("/data/robot_clips"))
-    ap.add_argument("--tilt-p95", type=float, default=25.0)
-    ap.add_argument("--tilt-mean", type=float, default=15.0)
+    ap.add_argument("--offset-p95", type=float, default=0.35)
+    ap.add_argument("--offset-mean", type=float, default=0.25)
     ap.add_argument("--sources", nargs="*", default=None, help="只看这些来源（默认全部）")
+    ap.add_argument("--dry-run", action="store_true", help="只打印分布，不写 exclude.txt")
     a = ap.parse_args()
 
     rows = list(csv.DictReader(open(a.root / "index.csv", newline="")))
@@ -39,12 +61,18 @@ def main() -> None:
     stats, excluded = [], []
     for r in rows:
         d = np.load(a.root / r["path"], allow_pickle=True)
-        tilt = pelvis_tilt_deg(np.asarray(d["root_rot"], dtype=np.float64))
-        h = np.asarray(d["root_pos"])[:, 2]
+        root_pos = np.asarray(d["root_pos"], dtype=np.float64)
+        root_rot = np.asarray(d["root_rot"], dtype=np.float64)
+        tilt = pelvis_tilt_deg(root_rot)
+        off = feet_offset_m(d, root_pos, root_rot)
+        if off is None:
+            off = np.zeros(len(tilt))
+        h = root_pos[:, 2]
         s = {"clip_id": r["clip_id"], "source": r["source"], "frames": int(len(tilt)),
-             "tilt_mean": float(tilt.mean()), "tilt_p95": float(np.percentile(tilt, 95)), "tilt_max": float(tilt.max()),
+             "offset_mean": float(off.mean()), "offset_p95": float(np.percentile(off, 95)), "offset_max": float(off.max()),
+             "tilt_mean": float(tilt.mean()), "tilt_p95": float(np.percentile(tilt, 95)),
              "pelvis_min": float(h.min()), "pelvis_mean": float(h.mean())}
-        bad = s["tilt_p95"] > a.tilt_p95 or s["tilt_mean"] > a.tilt_mean
+        bad = s["offset_p95"] > a.offset_p95 or s["offset_mean"] > a.offset_mean
         s["excluded"] = int(bad)
         stats.append(s)
         if bad:
@@ -54,20 +82,23 @@ def main() -> None:
         w = csv.DictWriter(f, fieldnames=list(stats[0].keys()))
         w.writeheader()
         w.writerows(stats)
-    (a.root / "exclude.txt").write_text("\n".join(excluded) + ("\n" if excluded else ""))
+    if not a.dry_run:
+        (a.root / "exclude.txt").write_text("\n".join(excluded) + ("\n" if excluded else ""))
 
-    p95 = np.array([s["tilt_p95"] for s in stats])
-    print("骨盆倾角 p95 分布（度）：")
-    edges = [0, 5, 10, 15, 20, 25, 30, 40, 60, 90, 180]
+    p95 = np.array([s["offset_p95"] for s in stats])
+    print("骨盆→两脚中点 水平距离 p95 分布（米）：")
+    edges = [0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.5, 0.7, 1.0, 9.0]
     hist, _ = np.histogram(p95, bins=edges)
     for lo, hi, n in zip(edges[:-1], edges[1:], hist):
-        print(f"  {lo:3d}–{hi:3d}: {n:5d} {'#' * int(60 * n / max(1, hist.max()))}")
+        print(f"  {lo:4.2f}–{hi:4.2f}: {n:5d} {'#' * int(60 * n / max(1, hist.max()))}")
+    means = np.array([s["offset_mean"] for s in stats])
+    print("均值分位数 50/90/99:", np.percentile(means, [50, 90, 99]).round(3), " p95 分位数 50/90/99:", np.percentile(p95, [50, 90, 99]).round(3))
     secs = sum(s["frames"] for s in stats if s["excluded"]) / 50.0
-    print(f"\n排除 {len(excluded)}/{len(stats)} 条（约 {secs / 3600:.2f} h）→ {a.root / 'exclude.txt'}")
-    worst = sorted(stats, key=lambda s: -s["tilt_p95"])[:8]
-    print("最歪的 8 条：")
+    print(f"\n{'（dry-run，未写文件）' if a.dry_run else ''}排除 {len(excluded)}/{len(stats)} 条（约 {secs / 3600:.2f} h）→ {a.root / 'exclude.txt'}")
+    worst = sorted(stats, key=lambda s: -s["offset_p95"])[:8]
+    print("脚离骨盆最远的 8 条：")
     for s in worst:
-        print(f"  {s['clip_id']}: mean {s['tilt_mean']:.0f}° p95 {s['tilt_p95']:.0f}° pelvis_min {s['pelvis_min']:.2f} m")
+        print(f"  {s['clip_id']}: mean {s['offset_mean']:.2f} m p95 {s['offset_p95']:.2f} m pelvis_min {s['pelvis_min']:.2f} m")
 
 
 if __name__ == "__main__":
