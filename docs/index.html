@@ -82,9 +82,11 @@
     (Appendix A.2: one expert per data source; TRUMANS idle is the largest). Below: the expert rolled out from the start of 8 <em>randomly drawn</em> TRUMANS clips
     (seed 1, not cherry-picked), reference on the left, policy in physics on the right. Objects are drawn on the reference side only where the dataset tracks them; the policy does not see them.</p>
   <div class="grid" id="trumans"></div>
-  <p><b>7 of 8 clips are tracked to the end without a fall.</b> The one failure (clip 2) is a data problem rather than a policy problem: the reference itself leans back ~30°
-    in a half-sitting pose, i.e. the person was resting on furniture that TRUMANS does not track. Our clip filter only checks pelvis height, so such poses slip through;
-    next revision adds a torso-tilt check. The policy is also still slightly "lagging" behind the reference on fast turns.</p>
+  <p><b>7 of 8 clips are tracked to the end without a fall.</b> The one failure (clip 2) is a data problem rather than a policy problem: in the reference the feet
+    float 9–12 cm above the ground for the whole clip (the person was standing on a raised surface that TRUMANS does not track, or the tracking drifted), so the robot
+    is dropped from mid-air at reset and never recovers. Our original clip filter only checked pelvis height, so such clips slipped through. We now screen every clip
+    by (a) pelvis-to-feet horizontal offset (catches sitting on untracked furniture: 16 clips) and (b) median sole height &gt; 8 cm (catches floating: 215 clips);
+    231 clips / 0.66 h are dropped, leaving 1,625 clips (8.0 h) for the next training round. The policy is also still slightly "lagging" behind the reference on fast turns.</p>
   <figure style="margin-top:18px"><img src="stage1_trumans_curves.png" alt="full-TRUMANS training curves" style="width:100%;max-width:1100px;border-radius:6px">
     <figcaption>Training curves. Left: mean episode length saturates at ~375 steps (7.5 s) by iteration ~500 — that is the typical remaining clip length after a random start,
       so from there on the policy rarely falls; the remaining 5500 iterations only tighten tracking. Right: pelvis position / velocity reward terms (per-step mean; 1 = perfect).
@@ -113,7 +115,7 @@ const LOCO = [
 const TRUMANS = [
   {file:"stage1_trumans/clip0.mp4", cap:"Clip 0 — <b>walk and turn</b> in place (10 s)"},
   {file:"stage1_trumans/clip1.mp4", cap:"Clip 1 — <b>short walk</b> (5.5 s)"},
-  {file:"stage1_trumans/clip2.mp4", cap:"Clip 2 — <b>failure case</b>: reference is a half-sitting lean-back (untracked furniture); policy falls at 0.6 s"},
+  {file:"stage1_trumans/clip2.mp4", cap:"Clip 2 — <b>failure case</b>: reference feet float ~10 cm above ground (untracked raised surface); policy falls at 0.6 s"},
   {file:"stage1_trumans/clip3.mp4", cap:"Clip 3 — <b>walk</b> with arm gestures"},
   {file:"stage1_trumans/clip4.mp4", cap:"Clip 4 — <b>walk around an office chair</b>"},
   {file:"stage1_trumans/clip5.mp4", cap:"Clip 5 — <b>step around a chair</b>, reach forward"},
