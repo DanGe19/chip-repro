@@ -36,7 +36,7 @@
   <p class="sub">
     Reproducing <a href="https://arxiv.org/abs/2609.06591">Unifying Physics-Based Humanoid Interaction with a Context-Conditioned Interaction Prior</a>
     (Li, Chen, Wong — SIGGRAPH Asia 2026) in IsaacLab, as a base for a sampling-based planner (MPPI/CEM) on top.
-    Code: <a href="https://github.com/DanGe19/chip-repro">github.com/DanGe19/chip-repro</a>. Last updated: <span id="date">2026-11-26</span>.
+    Code: <a href="https://github.com/DanGe19/chip-repro">github.com/DanGe19/chip-repro</a>. Last updated: <span id="date">2026-11-29</span>.
   </p>
 
   <h2>Data</h2>
@@ -63,17 +63,40 @@
 
   <h3>Object interaction (OMOMO)</h3>
   <div class="grid" id="hoi"></div>
-  <p class="note">Not shown yet: GMR is object-agnostic, so contact-heavy OMOMO clips (table, chair) show hand/leg–object interpenetration. The paper uses OmniRetargeting for contact motions; we'll switch those clips over and post them then.</p>
+  <p class="note">Not shown yet, and not a priority for us right now: our target task is locomotion, so object interaction is parked. Technically, GMR is object-agnostic, so contact-heavy OMOMO clips (table, chair) show hand/leg–object interpenetration; the paper uses OmniRetargeting for contact motions. We'll switch those clips over if/when interaction comes back into scope.</p>
 
 
-  <h2>Stage I: imitation expert in physics <span class="tag">PPO, IsaacLab</span></h2>
-  <p>A motion-imitation policy trained with PPO (4096 parallel envs) to track one TRUMANS walking clip (9.8 s, 3.3 m) under full physics:
-    random-start resets from the reference, the paper's pelvis-frame tracking reward, early termination on drift. Run 3 adds multi-horizon future
-    reference (0.02–0.6 s ahead) to the observation and a root-velocity term; that is what made the policy actually follow the trajectory instead of balancing in place.</p>
+  <h2>Stage I: imitation experts in physics <span class="tag">PPO, IsaacLab</span></h2>
+  <p>Motion-imitation policies trained with PPO (4096 parallel envs) to track reference motion under full physics: random-start resets from the reference
+    (RSI), the paper's pelvis-frame tracking reward, multi-horizon future reference (0.02–0.6 s ahead) in the observation, early termination on drift.</p>
+
+  <h3>Step 1 — one clip, to validate the pipeline</h3>
+  <p>One TRUMANS walking clip (9.8 s, 3.3 m), 1500 iterations. Run 3 added the multi-horizon reference and a root-velocity term; that is what made the policy actually
+    follow the trajectory instead of balancing in place.</p>
   <div class="grid" id="policy"></div>
   <figure style="margin-top:18px"><img src="stage1_tracking.png" alt="tracking curves" style="width:100%;max-width:1100px;border-radius:6px">
     <figcaption>Left: distance walked, reference vs. policy. Right: pelvis position error over four rollouts (mean 3.4 cm, max 7 cm).</figcaption></figure>
-  <p class="note">Single clip so far; next is scaling to the TRUMANS locomotion set and distilling into the skill prior (Stage II).</p>
+
+  <h3>Step 2 — one expert for the whole TRUMANS subset</h3>
+  <p>Same recipe on all 1,856 TRUMANS clips (8.7 h), one policy, 6000 iterations (~8 h on one A40). This matches the paper's expert assignment
+    (Appendix A.2: one expert per data source; TRUMANS idle is the largest). Below: the expert rolled out from the start of 8 <em>randomly drawn</em> TRUMANS clips
+    (seed 1, not cherry-picked), reference on the left, policy in physics on the right. Objects are drawn on the reference side only where the dataset tracks them; the policy does not see them.</p>
+  <div class="grid" id="trumans"></div>
+  <p><b>7 of 8 clips are tracked to the end without a fall.</b> The one failure (clip 2) is a data problem rather than a policy problem: the reference itself leans back ~30°
+    in a half-sitting pose, i.e. the person was resting on furniture that TRUMANS does not track. Our clip filter only checks pelvis height, so such poses slip through;
+    next revision adds a torso-tilt check. The policy is also still slightly "lagging" behind the reference on fast turns.</p>
+  <figure style="margin-top:18px"><img src="stage1_trumans_curves.png" alt="full-TRUMANS training curves" style="width:100%;max-width:1100px;border-radius:6px">
+    <figcaption>Training curves. Left: mean episode length saturates at ~375 steps (7.5 s) by iteration ~500 — that is the typical remaining clip length after a random start,
+      so from there on the policy rarely falls; the remaining 5500 iterations only tighten tracking. Right: pelvis position / velocity reward terms (per-step mean; 1 = perfect).
+      The plateau at ~0.45 corresponds to a ~13 cm mean pelvis error across all clips, vs. 3.4 cm for the single-clip expert.</figcaption></figure>
+
+  <h2>Stage II: skill codebook + context prior <span class="tag">VQ-VAE, Transformer</span></h2>
+  <p>Pipeline check on the single-clip expert: 4.1 M proprioception→action samples collected from 2048 envs, a VQ-VAE (1024 codes × 64-d, EMA codebook) tokenizes each
+    step's action, and a 4-layer Transformer predicts the next token from the last 5 proprioception frames (modality-masked context inputs, as in the paper).</p>
+  <figure><img src="stage2_walk_curves.png" alt="Stage II curves" style="width:100%;max-width:1200px;border-radius:6px">
+    <figcaption>Left: reconstruction error of the tokenized actions (final mse 0.0012, roughly 1–2° per joint). Middle: codebook perplexity settles at ~770 of 1024 with all 1024 codes
+      active — no collapse. Right: the prior reaches 92% top-1 / 99.9% top-5 next-token accuracy. Held-in data; the next run is on the full-TRUMANS expert with a held-out split.</figcaption></figure>
+  <p class="note">Next: collect rollouts from the full-TRUMANS expert → retrain the codebook and prior on them → sampling-based planner (MPPI) over prior tokens for goal-directed navigation.</p>
 </main>
 
 <script>
@@ -84,6 +107,18 @@ const LOCO = [
   {file:"walk_03_bedroom.mp4", cap:"<b>Stand up from a chair, walk around the bed</b>"},
   {file:"walk_04.mp4", cap:"<b>Walking</b> through a room with tables"},
   {file:"walk_05.mp4", cap:"<b>Stand up and walk</b> away from a chair"},
+  {file:"walk_06_chair.mp4", cap:"<b>Walking around an office chair</b> (chair pose from the dataset)"},
+  {file:"walk_07_chair.mp4", cap:"<b>Stepping back and forth</b> next to a chair"},
+];
+const TRUMANS = [
+  {file:"stage1_trumans/clip0.mp4", cap:"Clip 0 — <b>walk and turn</b> in place (10 s)"},
+  {file:"stage1_trumans/clip1.mp4", cap:"Clip 1 — <b>short walk</b> (5.5 s)"},
+  {file:"stage1_trumans/clip2.mp4", cap:"Clip 2 — <b>failure case</b>: reference is a half-sitting lean-back (untracked furniture); policy falls at 0.6 s"},
+  {file:"stage1_trumans/clip3.mp4", cap:"Clip 3 — <b>walk</b> with arm gestures"},
+  {file:"stage1_trumans/clip4.mp4", cap:"Clip 4 — <b>walk around an office chair</b>"},
+  {file:"stage1_trumans/clip5.mp4", cap:"Clip 5 — <b>step around a chair</b>, reach forward"},
+  {file:"stage1_trumans/clip6.mp4", cap:"Clip 6 — <b>walk</b> past a chair (8.3 s)"},
+  {file:"stage1_trumans/clip7.mp4", cap:"Clip 7 — <b>walk</b> across the room (10 s)"},
 ];
 const HOI = [
   // OMOMO 片段暂不展示：GMR 不考虑物体，接触重的动作有穿模，等换成物体感知的重定向再放。
@@ -96,7 +131,7 @@ function fill(id, items){
   if (!items.length) { g.innerHTML = '<p class="note">(coming soon)</p>'; return; }
   g.innerHTML = items.map(v => `<figure><video src="videos/${v.file}" controls muted loop playsinline preload="metadata"></video><figcaption>${v.cap}</figcaption></figure>`).join("");
 }
-fill("loco", LOCO); fill("hoi", HOI); fill("policy", POLICY);
+fill("loco", LOCO); fill("hoi", HOI); fill("policy", POLICY); fill("trumans", TRUMANS);
 </script>
 </body>
 </html>

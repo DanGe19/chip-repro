@@ -51,7 +51,11 @@ def main() -> None:
 
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
-        sys.exit("找不到 ffmpeg")
+        try:
+            import imageio_ffmpeg
+            ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+        except Exception:
+            sys.exit("找不到 ffmpeg（pip install imageio-ffmpeg）")
     index = {r["clip_id"]: args.clips_root / r["path"] for r in csv.DictReader(open(args.clips_root / "index.csv", newline=""))}
     by_name = {k.replace("/", "__"): v for k, v in index.items()}
 
