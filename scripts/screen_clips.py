@@ -1,6 +1,6 @@
 """筛掉"半坐/靠着隐形家具"的参考片段（TRUMANS 不追踪家具，人坐在凳子上时骨盆高度不低、但脚伸在身体前面）。
 
-    python scripts/screen_clips.py --root /data/robot_clips --sources trumans [--offset-p95 0.35] [--offset-mean 0.25] [--dry-run]
+    python scripts/screen_clips.py --root /data/robot_clips --sources trumans [--offset-p95 0.35] [--offset-mean 0.25] [--sole-median 0.08] [--dry-run]
 
 判据：骨盆在地面上的投影到两脚中点的水平距离 d（米）。走路/站立时脚在骨盆正下方（d 小），
 半坐时脚在前方很远（d 大）。对每条片段算 d 的均值和 p95：
@@ -59,7 +59,7 @@ def main() -> None:
     ap.add_argument("--root", type=Path, default=Path("/data/robot_clips"))
     ap.add_argument("--offset-p95", type=float, default=0.35)
     ap.add_argument("--offset-mean", type=float, default=0.25)
-    ap.add_argument("--sole-median", type=float, default=0.06, help="任一脚脚底中位高度超过它 → 悬空/站在未追踪的台面上，剔除")
+    ap.add_argument("--sole-median", type=float, default=0.08, help="任一脚脚底中位高度超过它 → 悬空/站在未追踪的台面上，剔除")
     ap.add_argument("--sources", nargs="*", default=None, help="只看这些来源（默认全部）")
     ap.add_argument("--dry-run", action="store_true", help="只打印分布，不写 exclude.txt")
     a = ap.parse_args()

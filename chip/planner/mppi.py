@@ -1,0 +1,147 @@
+"""MPPI / CEM 在离散 token 空间上的实现。
+
+思路（信息论 MPPI 的离散版）：
+- 先验 p(token | 本体历史) 是提议分布：采出来的每个 token 解码后都是"像人、能站稳"的动作。
+- S 个并行副本从同一状态出发，每步按 q_t ∝ p_prior^(1) · q_t^{prev} 的混合分布采 token，解码 → 动作 → 世界前进一步，累计代价。
+- 走完 H 步后 w_s = softmax(-J_s / λ)，用加权 token 直方图更新每一步的分布 q_t，重复 iters 轮（CEM 风格的精炼）。
+- 执行 q_0 的 argmax（或按 q_0 采样），下一控制周期重来（滚动时域）。
+
+和世界解耦：World 协议只要求
+    reset_to_snapshot(S)      -> None               # S 个副本回到当前真实状态
+    prop_hist()               -> (S, Hh, P) float   # 各副本最近 Hh 帧本体状态（先验的输入）
+    prop()                    -> (S, P) float       # 当前本体状态（VQ 解码器的输入）
+    step(actions)             -> (cost (S,), done (S,) bool)
+    terminal_cost()           -> (S,)
+Prior 协议：logits(prop_hist, contexts) -> (S, K)
+Decoder 协议：decode(prop, token) -> (S, A)
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Callable, Optional, Protocol
+
+import torch
+import torch.nn.functional as F
+
+
+class World(Protocol):
+    def reset_to_snapshot(self, num_copies: int) -> None: ...
+    def prop_hist(self) -> torch.Tensor: ...
+    def prop(self) -> torch.Tensor: ...
+    def step(self, actions: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]: ...
+    def terminal_cost(self) -> torch.Tensor: ...
+
+
+@dataclass
+class MPPIConfig:
+    horizon: int = 20            # 规划多少个控制步（50 Hz → 0.4 s）
+    num_samples: int = 512       # 并行副本数 S
+    iters: int = 2               # 精炼轮数（1 = 纯 MPPI 一次加权）
+    lam: float = 0.3             # 温度 λ：越小越贪心
+    prior_temperature: float = 1.0
+    prior_weight: float = 0.05   # 代价里加 prior_weight · (−log p_prior(token))，防止走到先验没见过的 token 上
+    mix: float = 0.5             # 第 2 轮起：q_t = (1-mix)·prior + mix·上一轮加权直方图
+    token_repeat: int = 1        # 每个 token 连续执行几步（降低规划维度）
+    top_k: Optional[int] = None  # 只在先验 top-k 的 token 里采（None = 全部 K）
+    done_cost: float = 10.0      # 副本中途 done（摔倒）后每步追加的代价
+    seed: Optional[int] = None
+
+
+@dataclass
+class PlanResult:
+    token: torch.Tensor                  # (,) 要执行的第一个 token
+    q0: torch.Tensor                     # (K,) 第一步的最终分布
+    costs: torch.Tensor                  # (S,) 最后一轮各副本总代价
+    weights: torch.Tensor                # (S,)
+    best_cost: float
+    mean_cost: float
+    ess: float                           # 有效样本数 1/Σw²
+    traj_tokens: torch.Tensor = field(default=None)   # (S, T) 最后一轮采到的 token 序列
+
+
+class TokenMPPI:
+    def __init__(self, cfg: MPPIConfig, prior_logits: Callable[[torch.Tensor], torch.Tensor],
+                 decode: Callable[[torch.Tensor, torch.Tensor], torch.Tensor], num_tokens: int, device="cpu"):
+        self.cfg = cfg
+        self.prior_logits = prior_logits
+        self.decode = decode
+        self.K = num_tokens
+        self.device = torch.device(device)
+        self.gen = torch.Generator(device="cpu")
+        if cfg.seed is not None:
+            self.gen.manual_seed(cfg.seed)
+        self.q: Optional[torch.Tensor] = None     # (T, K) 上一次规划得到的每步分布（滚动时域时可平移复用）
+
+    # ------------------------------------------------------------------ 内部
+    def _num_plan_steps(self) -> int:
+        return -(-self.cfg.horizon // self.cfg.token_repeat)
+
+    def _proposal(self, logits: torch.Tensor, t: int) -> torch.Tensor:
+        """返回采样分布 (S, K)。"""
+        p = (logits / max(self.cfg.prior_temperature, 1e-6)).softmax(-1)
+        if self.cfg.top_k is not None and self.cfg.top_k < self.K:
+            thr = p.topk(self.cfg.top_k, dim=-1).values[:, -1:]
+            p = torch.where(p >= thr, p, torch.zeros_like(p))
+            p = p / p.sum(-1, keepdim=True)
+        if self.q is not None and t < self.q.shape[0]:
+            p = (1.0 - self.cfg.mix) * p + self.cfg.mix * self.q[t][None, :]
+        return p
+
+    def _sample(self, p: torch.Tensor) -> torch.Tensor:
+        # multinomial 的 generator 必须和张量同设备；为了可复现，在 CPU 上采
+        return torch.multinomial(p.cpu(), 1, generator=self.gen).squeeze(-1).to(p.device)
+
+    # ------------------------------------------------------------------ 主循环
+    @torch.no_grad()
+    def rollout_round(self, world: World) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """一轮：S 个副本从快照出发走完 horizon。返回 (总代价 (S,), token 序列 (S, T), 先验 logp 之和 (S,))。"""
+        S, T, R = self.cfg.num_samples, self._num_plan_steps(), self.cfg.token_repeat
+        world.reset_to_snapshot(S)
+        cost = torch.zeros(S, device=self.device)
+        logp_sum = torch.zeros(S, device=self.device)
+        alive = torch.ones(S, dtype=torch.bool, device=self.device)
+        tokens = torch.zeros(S, T, dtype=torch.long, device=self.device)
+        step = 0
+        for t in range(T):
+            logits = self.prior_logits(world.prop_hist())               # (S, K)
+            p = self._proposal(logits, t)
+            tok = self._sample(p)
+            tokens[:, t] = tok
+            logp_sum += F.log_softmax(logits, -1).gather(1, tok[:, None]).squeeze(1) * alive
+            for _ in range(R):
+                if step >= self.cfg.horizon:
+                    break
+                action = self.decode(world.prop(), tok)
+                c, done = world.step(action)
+                cost += torch.where(alive, c, torch.full_like(c, self.cfg.done_cost))
+                alive &= ~done
+                step += 1
+        cost += world.terminal_cost() * alive + (~alive).float() * self.cfg.done_cost
+        cost += -self.cfg.prior_weight * logp_sum
+        return cost, tokens, logp_sum
+
+    @torch.no_grad()
+    def plan(self, world: World) -> PlanResult:
+        T = self._num_plan_steps()
+        last = None
+        for _ in range(self.cfg.iters):
+            cost, tokens, _ = self.rollout_round(world)
+            w = torch.softmax(-(cost - cost.min()) / self.cfg.lam, dim=0)      # (S,)
+            # 加权 token 直方图 → 每步分布
+            onehot = F.one_hot(tokens, self.K).float()                          # (S, T, K)
+            q = (w[:, None, None] * onehot).sum(0)                              # (T, K)
+            q = q + 1e-6
+            self.q = q / q.sum(-1, keepdim=True)
+            last = (cost, tokens, w)
+        cost, tokens, w = last
+        q0 = self.q[0]
+        best = int(cost.argmin())
+        res = PlanResult(token=tokens[best, 0], q0=q0, costs=cost, weights=w,
+                         best_cost=float(cost.min()), mean_cost=float(cost.mean()),
+                         ess=float(1.0 / (w * w).sum()), traj_tokens=tokens)
+        # 滚动时域：把分布向前平移一步，最后一步回到先验（None → 由 _proposal 处理）
+        self.q = torch.cat([self.q[1:], torch.full((1, self.K), 1.0 / self.K, device=self.q.device)], 0) if T > 1 else None
+        return res
+
+    def reset(self):
+        self.q = None
