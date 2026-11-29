@@ -89,6 +89,7 @@ class G1ImitationEnvCfg(DirectRLEnvCfg):
     termination_height: float = 0.3
     early_termination: bool = True
     reset_time_mode: str = "random"    # "random" = RSI（训练）；"start" = 总从片段开头开始（评估/录像）
+    fixed_clip_per_env: bool = False   # True：第 i 个环境固定用第 i 条片段（录像时一环境一片段）
 
 
 class G1ImitationEnv(DirectRLEnv):
@@ -263,7 +264,10 @@ class G1ImitationEnv(DirectRLEnv):
         super()._reset_idx(env_ids)
         n = len(env_ids)
 
-        clip = self.motion.sample_clips(n)
+        if self.cfg.fixed_clip_per_env:
+            clip = env_ids.to(self.device) % self.motion.num_clips
+        else:
+            clip = self.motion.sample_clips(n)
         if self.cfg.reset_time_mode == "start":
             t = torch.zeros(n, device=self.device)
         else:

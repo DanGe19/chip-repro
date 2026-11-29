@@ -24,6 +24,7 @@ parser.add_argument("--checkpoint", default=None, help="model_*.pt 路径；默�
 parser.add_argument("--num_envs", type=int, default=4, help="同时跑几个（各自独立，存成 _env0.._envN）")
 parser.add_argument("--out", default="/data/inspect/rollouts")
 parser.add_argument("--keep-termination", action="store_true", help="保留提前终止（默认关掉，摔倒也继续录）")
+parser.add_argument("--clips", default=None, help="逗号分隔的 clip_id 列表；或 random:K[:seed] 从任务的数据源里随机挑 K 条。每个环境固定一条片段")
 AppLauncher.add_app_launcher_args(parser)
 args = parser.parse_args()
 app = AppLauncher(args).app
@@ -47,6 +48,23 @@ print = functools.partial(print, flush=True)  # noqa: A001
 def main():
     env_cfg = parse_env_cfg(args.task, device=args.device, num_envs=args.num_envs)
     env_cfg.reset_time_mode = "start"
+    if args.clips:
+        if args.clips.startswith("random:"):
+            import csv, random
+            parts = args.clips.split(":")
+            k, seed = int(parts[1]), (int(parts[2]) if len(parts) > 2 else 0)
+            rows = list(csv.DictReader(open(os.path.join(env_cfg.motion_dir, "index.csv"), newline="")))
+            if env_cfg.motion_sources:
+                rows = [r for r in rows if r["source"] in env_cfg.motion_sources]
+            rows = [r for r in rows if float(r["num_frames"]) / float(r["fps"]) >= 4.0] or rows   # 只挑 ≥4 s 的
+            ids = [r["clip_id"] for r in random.Random(seed).sample(rows, k)]
+        else:
+            ids = [c.strip() for c in args.clips.split(",") if c.strip()]
+        env_cfg.motion_clip_ids = tuple(ids)
+        env_cfg.fixed_clip_per_env = True
+        env_cfg.scene.num_envs = max(args.num_envs, len(ids))
+        args.num_envs = env_cfg.scene.num_envs
+        print("[rollout] 片段:", *ids, sep="\n  ")
     if not args.keep_termination:
         env_cfg.early_termination = False
     agent_cfg = load_cfg_from_registry(args.task, "rsl_rl_cfg_entry_point")
@@ -70,6 +88,7 @@ def main():
     N = args.num_envs
     # 只记录到参考播完为止（参考播完环境会超时重置，再记就把"瞬移回起点"也记进去了）
     T_max = int(uenv.motion.durations.max().item() / uenv.step_dt) - 1
+    T_env = (uenv.motion.durations[uenv.clip_idx] / uenv.step_dt).long() - 1   # 每个环境各自的参考长度
     rp, rq, dq = [], [], []
     alive = torch.ones(N, dtype=torch.bool, device=uenv.device)
     fell_at = torch.full((N,), -1, dtype=torch.long, device=uenv.device)
@@ -92,11 +111,12 @@ def main():
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     run = Path(ckpt).parent.name + "_" + Path(ckpt).stem
-    clip_name = uenv.motion.clip_ids[0].replace("/", "__")
+    clip_idx0 = uenv.clip_idx.clone()
     for i in range(N):
-        T = rp.shape[1]
+        clip_name = uenv.motion.clip_ids[int(clip_idx0[i])].replace("/", "__")
+        T = min(rp.shape[1], int(T_env[i]))
         rm = RobotMotion(clip_id=f"rollout/{run}/{clip_name}_env{i}", source="rollout", fps=1.0 / uenv.step_dt,
-                         root_pos=rp[i].astype(np.float32), root_rot=rq[i].astype(np.float32), dof_pos=dq[i].astype(np.float32))
+                         root_pos=rp[i, :T].astype(np.float32), root_rot=rq[i, :T].astype(np.float32), dof_pos=dq[i, :T].astype(np.float32))
         p = out / f"{run}__{clip_name}_env{i}.npz"
         rm.save(p)
         fa = int(fell_at[i])
