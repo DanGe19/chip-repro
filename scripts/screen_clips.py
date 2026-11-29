@@ -34,9 +34,14 @@ def quat_rotate_xyzw(q: np.ndarray, v: np.ndarray) -> np.ndarray:
 
 def feet_offset_m(d, root_pos: np.ndarray, root_rot: np.ndarray) -> np.ndarray | None:
     """骨盆水平投影到两脚中点的距离 (T,)。没有 body_pos 时返回 None。"""
-    if "body_pos" not in d.files or d["body_pos"] is None or d["body_pos"].ndim != 3:
+    if "body_pos" not in d.files or d["body_pos"].ndim != 3:
         return None
-    names = [str(n) for n in d["body_names"]]
+    if "body_names" in d.files:
+        names = [str(n) for n in d["body_names"]]
+    elif "meta" in d.files and d["meta"].item().get("body_names"):
+        names = [str(n) for n in d["meta"].item()["body_names"]]
+    else:
+        return None
     feet = [i for i, n in enumerate(names) if "ankle_roll" in n] or [i for i, n in enumerate(names) if "ankle" in n or "foot" in n]
     if len(feet) < 2:
         return None
