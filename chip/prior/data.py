@@ -20,7 +20,9 @@ import torch
 
 
 class RolloutDataset:
-    def __init__(self, root: str | Path, history: int = 5, device: str | torch.device = "cpu", max_chunks: int | None = None):
+    def __init__(self, root: str | Path, history: int = 5, device: str | torch.device = "cpu", max_chunks: int | None = None,
+                 val_clip_mod: int = 0):
+        """val_clip_mod>0 时按片段划分验证集：clip_idx % val_clip_mod == 0 的帧只用于验证（约 1/val_clip_mod 的片段）。"""
         root = Path(root)
         self.meta = json.loads((root / "meta.json").read_text())
         files = sorted(root.glob("chunk_*.npz"))
@@ -51,15 +53,26 @@ class RolloutDataset:
         lo = (t_idx - self.H + 1).clamp(min=0)
         n_done_in_window = cs[:, t_idx] - cs[:, lo]                           # done 在 [lo, t-1] 内的个数
         valid = (t_idx >= self.H - 1)[None, :] & (n_done_in_window == 0)
-        self.valid_prior = valid.nonzero(as_tuple=False)                      # (M, 2) 的 (n, t)
+        self.val_clip_mod = val_clip_mod
+        is_val = (self.clip_idx % val_clip_mod == 0) if val_clip_mod > 0 else torch.zeros_like(self.done)
+        if val_clip_mod > 0 and (is_val.all() or not is_val.any()):
+            print(f"[RolloutDataset] 片段太少，val_clip_mod={val_clip_mod} 划不出训练/验证两边，关闭验证集", flush=True)
+            is_val = torch.zeros_like(self.done)
+            self.val_clip_mod = 0
+        self.is_val = is_val
+        self.valid_prior = (valid & ~is_val).nonzero(as_tuple=False)          # (M, 2) 的 (n, t)，训练用
+        self.valid_prior_val = (valid & is_val).nonzero(as_tuple=False)       # 验证用
+        self.train_vq_idx = (~is_val).nonzero(as_tuple=False)                 # (K, 2) 所有训练帧
+        self.val_vq_idx = is_val.nonzero(as_tuple=False)
 
     def __len__(self):
         return self.N * self.T
 
     # ---- VQ-VAE 批次 ----
-    def sample_vq(self, batch: int, generator: torch.Generator | None = None):
-        n = torch.randint(0, self.N, (batch,), generator=generator)
-        t = torch.randint(0, self.T, (batch,), generator=generator)
+    def sample_vq(self, batch: int, generator: torch.Generator | None = None, val: bool = False):
+        idx = self.val_vq_idx if val else self.train_vq_idx
+        pick = torch.randint(0, idx.shape[0], (batch,), generator=generator)
+        n, t = idx[pick].unbind(1)
         o = self.obs[n, t].float().to(self.device)
         return o, o[:, : self.prop_dim], self.action[n, t].float().to(self.device)
 
@@ -75,10 +88,11 @@ class RolloutDataset:
         self.tokens = toks.view(self.N, self.T)
         return self.tokens
 
-    def sample_prior(self, batch: int, generator: torch.Generator | None = None):
+    def sample_prior(self, batch: int, generator: torch.Generator | None = None, val: bool = False):
         assert self.tokens is not None, "先调用 for_prior_targets(vqvae)"
-        pick = torch.randint(0, self.valid_prior.shape[0], (batch,), generator=generator)
-        n, t = self.valid_prior[pick].unbind(1)
+        idx = self.valid_prior_val if val else self.valid_prior
+        pick = torch.randint(0, idx.shape[0], (batch,), generator=generator)
+        n, t = idx[pick].unbind(1)
         offs = torch.arange(-self.H + 1, 1)
         tt = t[:, None] + offs[None, :]                                        # (B, H)
         hist = self.obs[n[:, None], tt][..., : self.prop_dim].float().to(self.device)   # (B, H, P)
@@ -91,4 +105,5 @@ class RolloutDataset:
 
     def summary(self) -> str:
         return (f"RolloutDataset: {self.N} env × {self.T} 步 = {len(self):,} 样本, obs {self.obs.shape[-1]} (prop {self.prop_dim}), "
-                f"先验可用窗口 {self.valid_prior.shape[0]:,}, 重置 {int(self.done.sum()):,} 次")
+                f"先验可用窗口 训练 {self.valid_prior.shape[0]:,} / 验证 {self.valid_prior_val.shape[0]:,}, "
+                f"验证帧占 {self.is_val.float().mean():.1%}, 重置 {int(self.done.sum()):,} 次")

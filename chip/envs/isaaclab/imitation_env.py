@@ -77,6 +77,7 @@ class G1ImitationEnvCfg(DirectRLEnvCfg):
     motion_sources: tuple[str, ...] | None = None     # ("omomo",) / ("trumans",) / None=全部
     motion_clip_ids: tuple[str, ...] | None = None    # 只用这些片段（调试：一条走路片段）
     motion_limit: int | None = None
+    motion_exclude_file: str | None = "exclude.txt"   # motion_dir 下的排除列表（scripts/screen_clips.py 生成），不存在就忽略
     tracked_bodies: tuple[str, ...] = DEFAULT_TRACKED_BODIES
     ref_lookahead_s: tuple[float, ...] = (0.02, 0.1, 0.3, 0.6)   # 观测里给的未来参考时刻（秒）
     anchor_pos_sigma: float | None = 0.15                       # 覆盖 yaml 里的 anchor_pos σ（None=不覆盖）
@@ -154,6 +155,11 @@ class G1ImitationEnv(DirectRLEnv):
         if self.cfg.motion_clip_ids:
             want = set(self.cfg.motion_clip_ids)
             rows = [r for r in rows if r["clip_id"] in want]
+        elif self.cfg.motion_exclude_file and (root / self.cfg.motion_exclude_file).exists():
+            bad = {l.strip() for l in (root / self.cfg.motion_exclude_file).read_text().splitlines() if l.strip()}
+            n0 = len(rows)
+            rows = [r for r in rows if r["clip_id"] not in bad]
+            print(f"[motion] 按 {self.cfg.motion_exclude_file} 排除 {n0 - len(rows)} 条脏片段", flush=True)
         if self.cfg.motion_limit:
             rows = rows[: self.cfg.motion_limit]
         if not rows:

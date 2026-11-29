@@ -41,8 +41,16 @@ def train_vq(ds: RolloutDataset, out: Path, steps: int, batch: int, lr: float, d
             for k, v in info.items():
                 log.add_scalar(f"vq/{k}", v, it)
             if it % 1000 == 0 or it == 1:
+                val_txt = ""
+                if ds.val_vq_idx.shape[0] > 0:
+                    model.eval()
+                    with torch.no_grad():
+                        _, vinfo = model.loss(*ds.sample_vq(batch, val=True))
+                    model.train()
+                    log.add_scalar("vq/val_action_mse", vinfo["action_mse"], it)
+                    val_txt = f" | val mse {vinfo['action_mse']:.4f}"
                 print(f"[vq {it}/{steps}] nll {info['nll']:.3f} mse {info['action_mse']:.4f} commit {info['commit']:.3f} "
-                      f"perp {info['perplexity']:.0f} active {info['active_codes']}  {time.time() - t0:.0f}s", flush=True)
+                      f"perp {info['perplexity']:.0f} active {info['active_codes']}{val_txt}  {time.time() - t0:.0f}s", flush=True)
         if it % 5000 == 0 or it == steps:
             torch.save({"cfg": cfg.__dict__, "state_dict": model.state_dict()}, out / "vqvae.pt")
     model.eval()
@@ -66,7 +74,17 @@ def train_prior(ds: RolloutDataset, out: Path, steps: int, batch: int, lr: float
             for k, v in info.items():
                 log.add_scalar(f"prior/{k}", v, it)
             if it % 1000 == 0 or it == 1:
-                print(f"[prior {it}/{steps}] ce {info['ce']:.3f} acc {info['acc']:.3f} top5 {info['top5']:.3f}  {time.time() - t0:.0f}s", flush=True)
+                val_txt = ""
+                if ds.valid_prior_val.shape[0] > 0:
+                    model.eval()
+                    with torch.no_grad():
+                        vb = ds.sample_prior(batch, val=True)
+                        _, vinfo = model.loss(vb["prop_hist"], {}, {}, vb["token"])
+                    model.train()
+                    for k in ("ce", "acc", "top5"):
+                        log.add_scalar(f"prior/val_{k}", vinfo[k], it)
+                    val_txt = f" | val acc {vinfo['acc']:.3f} top5 {vinfo['top5']:.3f}"
+                print(f"[prior {it}/{steps}] ce {info['ce']:.3f} acc {info['acc']:.3f} top5 {info['top5']:.3f}{val_txt}  {time.time() - t0:.0f}s", flush=True)
         if it % 5000 == 0 or it == steps:
             torch.save({"cfg": {**cfg.__dict__}, "state_dict": model.state_dict()}, out / "prior.pt")
     return model
@@ -86,6 +104,7 @@ def main(argv=None):
     ap.add_argument("--max-chunks", type=int, default=None, help="调试：只读前几个 chunk")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     ap.add_argument("--skip-vq", action="store_true", help="已有 out/vqvae.pt 时跳过 VQ 训练")
+    ap.add_argument("--val-clip-mod", type=int, default=20, help="每 N 条片段留 1 条做验证（0=不留）")
     a = ap.parse_args(argv)
 
     out = Path(a.out)
@@ -93,7 +112,7 @@ def main(argv=None):
     from torch.utils.tensorboard import SummaryWriter
 
     log = SummaryWriter(str(out / "tb"))
-    ds = RolloutDataset(a.data, history=a.history, device=a.device, max_chunks=a.max_chunks)
+    ds = RolloutDataset(a.data, history=a.history, device=a.device, max_chunks=a.max_chunks, val_clip_mod=a.val_clip_mod)
     print(ds.summary(), flush=True)
 
     if a.skip_vq and (out / "vqvae.pt").exists():
