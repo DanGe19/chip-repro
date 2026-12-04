@@ -114,6 +114,8 @@ class IsaacNavWorld:
         """所有环境执行同一个动作（action: (A,) 或 (S, A)），然后更新快照。"""
         if action.dim() == 1:
             action = action[None].expand(self.S, -1)
+        if self._snap is not None:
+            self.reset_to_snapshot(self.S)          # 规划结束时各环境停在想象的终点，必须先拉回真实状态
         self._physics_step(action)
         self._push_hist()
         self.take_snapshot()
