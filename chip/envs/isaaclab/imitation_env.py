@@ -315,4 +315,4 @@ class G1ImitationEnv(DirectRLEnv):
         self.robot.write_joint_state_to_sim(joint_pos, joint_vel, None, env_ids)
         self.actions[env_ids] = 0.0
         self.prev_actions[env_ids] = 0.0
-        self.prev_joint_vel[env_ids] = 0.0
+        self.prev_joint_vel[env_ids] = joint_vel[:, self.ctrl_ids]       # 否则第一步会算出一个虚假的巨大加速度

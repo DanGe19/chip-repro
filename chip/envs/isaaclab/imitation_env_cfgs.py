@@ -39,5 +39,5 @@ class G1ImitationTrumansSmoothEnvCfg(G1ImitationTrumansEnvCfg):
     动作变化率惩罚恢复到 1×，加关节加速度 + 力矩惩罚和观测噪声；从 chip_stage1_trumans 的 model_5999 续训。"""
     action_rate_scale = 1.0
     joint_acc_penalty = 2.5e-7
-    torque_penalty = 2.0e-5
+    torque_penalty = 1.0e-5
     obs_noise_scale = 1.0
