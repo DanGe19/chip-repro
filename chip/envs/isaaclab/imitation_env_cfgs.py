@@ -37,7 +37,9 @@ class G1ImitationTrumansEnvCfg(G1ImitationEnvCfg):
 class G1ImitationTrumansSmoothEnvCfg(G1ImitationTrumansEnvCfg):
     """平滑版（2026-12-04）：11/29 的专家手臂/腰加速度是参考的 30 倍、速度谱 94% 在 4 Hz 以上。
     动作变化率惩罚恢复到 1×，加关节加速度 + 力矩惩罚和观测噪声；从 chip_stage1_trumans 的 model_5999 续训。"""
+    # 12-04 第 1 次尝试 (2.5e-7 / 1e-5 / 噪声 1.0)：27 轮内惩罚每步 -5、跟踪奖励 0.46→0.16、回合长度减半，策略弃疗。
+    # 缩小 10 倍：起步时惩罚合计约 -0.5/步，占总奖励 1/4 以内。
     action_rate_scale = 1.0
-    joint_acc_penalty = 2.5e-7
-    torque_penalty = 1.0e-5
-    obs_noise_scale = 1.0
+    joint_acc_penalty = 2.5e-8
+    torque_penalty = 1.0e-6
+    obs_noise_scale = 0.5
