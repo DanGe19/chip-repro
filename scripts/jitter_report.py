@@ -30,6 +30,12 @@ GROUPS = {
 }
 
 
+def fps_of(d) -> float:
+    if "fps" in d.files:
+        return float(d["fps"])
+    return float(d["meta"].item()["fps"])
+
+
 def resample(x: np.ndarray, fps_in: float, fps_out: float) -> np.ndarray:
     if abs(fps_in - fps_out) < 1e-6:
         return x
@@ -77,8 +83,8 @@ def main():
             continue
         pol = np.load(npz, allow_pickle=True)
         ref = np.load(index[m["clip"]], allow_pickle=True)
-        qp = resample(np.asarray(pol["dof_pos"], dtype=np.float64), float(pol["fps"]), a.fps)
-        qr = resample(np.asarray(ref["dof_pos"], dtype=np.float64), float(ref["fps"]), a.fps)
+        qp = resample(np.asarray(pol["dof_pos"], dtype=np.float64), fps_of(pol), a.fps)
+        qr = resample(np.asarray(ref["dof_pos"], dtype=np.float64), fps_of(ref), a.fps)
         T = min(len(qp), len(qr))
         if T < 50:
             continue
