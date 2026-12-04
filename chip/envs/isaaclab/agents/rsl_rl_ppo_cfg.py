@@ -49,3 +49,19 @@ class G1ImitationTrumansSmoothPPORunnerCfg(G1ImitationTrumansPPORunnerCfg):
     experiment_name = "chip_stage1_trumans_smooth"
     max_iterations = 1500
     save_interval = 250
+
+    # 微调：学习率降到 3e-4，减小新奖励尺度下 critic 失准对策略的破坏（configclass 字段要整个重声明）
+    algorithm = RslRlPpoAlgorithmCfg(
+        value_loss_coef=1.0,
+        use_clipped_value_loss=True,
+        clip_param=0.2,
+        entropy_coef=0.005,
+        num_learning_epochs=5,
+        num_mini_batches=4,
+        learning_rate=3.0e-4,
+        schedule="adaptive",
+        gamma=0.99,
+        lam=0.95,
+        desired_kl=0.01,
+        max_grad_norm=1.0,
+    )
