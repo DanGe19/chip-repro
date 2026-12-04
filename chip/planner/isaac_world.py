@@ -125,7 +125,9 @@ class IsaacNavWorld:
         env = self.env
         d = env.robot.data
         self._snap = {
-            "root": d.root_state_w[0].clone(),                     # (13,) pos, quat(wxyz), lin, ang
+            # 注意：root_state_w 在 IsaacLab 2.x 是"质心"量；恢复时写的是连杆位姿 + 质心速度，必须对应取
+            "root_link_pose": d.root_link_state_w[0, :7].clone(),   # (7,) 连杆 pos + quat(wxyz)
+            "root_com_vel": d.root_com_state_w[0, 7:].clone(),      # (6,) 质心 lin + ang
             "jpos": d.joint_pos[0].clone(), "jvel": d.joint_vel[0].clone(),
             "actions": env.actions[0].clone(), "prev_actions": env.prev_actions[0].clone(),
             "hist": self.hist[0].clone(),
@@ -135,10 +137,10 @@ class IsaacNavWorld:
     def reset_to_snapshot(self, S: int) -> None:
         assert S == self.S, f"规划器的 num_samples ({S}) 必须等于 IsaacLab 的 num_envs ({self.S})"
         env, s = self.env, self._snap
-        root = s["root"][None].repeat(S, 1).clone()
-        root[:, :3] = root[:, :3] - env.scene.env_origins[0] + env.scene.env_origins     # 同一相对位置、各自原点
-        env.robot.write_root_link_pose_to_sim(root[:, :7])
-        env.robot.write_root_com_velocity_to_sim(root[:, 7:])
+        pose = s["root_link_pose"][None].repeat(S, 1).clone()
+        pose[:, :3] = pose[:, :3] - env.scene.env_origins[0] + env.scene.env_origins     # 同一相对位置、各自原点
+        env.robot.write_root_link_pose_to_sim(pose)
+        env.robot.write_root_com_velocity_to_sim(s["root_com_vel"][None].repeat(S, 1).clone())
         env.robot.write_joint_state_to_sim(s["jpos"][None].repeat(S, 1), s["jvel"][None].repeat(S, 1), None, None)
         env.actions = s["actions"][None].repeat(S, 1).clone()
         env.prev_actions = s["prev_actions"][None].repeat(S, 1).clone()
