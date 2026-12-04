@@ -86,7 +86,10 @@ class G1ImitationEnvCfg(DirectRLEnvCfg):
     # ---- 奖励 / 终止 ----
     reward_cfg_path: str = str(Path(__file__).resolve().parents[3] / "configs" / "stage1_imitation.yaml")
     termination_pos_thr: float = 0.5
-    action_rate_scale: float = 1.0     # 乘到论文的 action_rate 惩罚上；前期可调小（课程），学会走路后再调回 1
+    action_rate_scale: float = 1.0
+    joint_acc_penalty: float = 0.0     # 关节加速度惩罚权重（Unitree 官方走路配置量级 2.5e-7）；0 = 不加
+    torque_penalty: float = 0.0        # 力矩惩罚权重（量级 2e-5）；0 = 不加
+    obs_noise_scale: float = 0.0       # 本体观测噪声（训练时加，评估/录像时设 0）：关节角 ±0.01·s、关节速 ±1.5·s、角速 ±0.2·s、重力/四元数 ±0.05·s     # 乘到论文的 action_rate 惩罚上；前期可调小（课程），学会走路后再调回 1
     termination_height: float = 0.3
     early_termination: bool = True
     reset_time_mode: str = "random"    # "random" = RSI（训练）；"start" = 总从片段开头开始（评估/录像）
@@ -126,12 +129,17 @@ class G1ImitationEnv(DirectRLEnv):
         if cfg.anchor_lin_vel_weight > 0:
             from chip.envs.rewards import Term
             self.reward_cfg.terms["anchor_lin_vel"] = Term(cfg.anchor_lin_vel_weight, 0.5)
+        if cfg.joint_acc_penalty > 0:
+            self.reward_cfg.penalties["joint_acc"] = -abs(cfg.joint_acc_penalty)
+        if cfg.torque_penalty > 0:
+            self.reward_cfg.penalties["torque"] = -abs(cfg.torque_penalty)
 
         N = self.num_envs
         self.clip_idx = torch.zeros(N, dtype=torch.long, device=self.device)
         self.ref_time = torch.zeros(N, device=self.device)
         self.actions = torch.zeros(N, 29, device=self.device)
         self.prev_actions = torch.zeros(N, 29, device=self.device)
+        self.prev_joint_vel = torch.zeros(N, 29, device=self.device)
         self.default_ctrl_pos = self.robot.data.default_joint_pos[:, self.ctrl_ids].clone()
         self.joint_limits = self.robot.data.soft_joint_pos_limits[0, self.ctrl_ids]       # (29,2)
         self._episode_sums: dict[str, torch.Tensor] = {}
@@ -217,7 +225,13 @@ class G1ImitationEnv(DirectRLEnv):
         # 本体（基座系）
         lin_b = quat_rotate_inverse(q, cur["root_lin_vel"])
         ang_b = quat_rotate_inverse(q, cur["root_ang_vel"])
-        parts = [cur["anchor_pos"][:, 2:3], q, lin_b, ang_b, cur["dof_pos"], cur["dof_vel"] * 0.1, self.actions]
+        dof_pos, dof_vel, ang_obs, q_obs = cur["dof_pos"], cur["dof_vel"], ang_b, q
+        if self.cfg.obs_noise_scale > 0:
+            s_ = self.cfg.obs_noise_scale
+            u = lambda x, a: x + (torch.rand_like(x) * 2 - 1) * a * s_   # noqa: E731
+            dof_pos, dof_vel, ang_obs = u(dof_pos, 0.01), u(dof_vel, 1.5), u(ang_obs, 0.2)
+            q_obs = torch.nn.functional.normalize(u(q, 0.05), dim=-1)
+        parts = [cur["anchor_pos"][:, 2:3], q_obs, lin_b, ang_obs, dof_pos, dof_vel * 0.1, self.actions]
         # 未来多个时刻的参考，全部表达在当前基座系里："目标在我前方多远、朝向差多少、各部位该在哪"
         for dt_ahead in self.cfg.ref_lookahead_s:
             ref = self._ref_state(dt_ahead)
@@ -236,7 +250,10 @@ class G1ImitationEnv(DirectRLEnv):
             cur, ref, self.reward_cfg,
             action=self.actions, prev_action=self.prev_actions,
             joint_pos=cur["dof_pos"], joint_limits=self.joint_limits,
+            joint_vel=cur["dof_vel"], prev_joint_vel=self.prev_joint_vel,
+            torque=self.robot.data.applied_torque[:, self.ctrl_ids],
         )
+        self.prev_joint_vel = cur["dof_vel"].clone()
         for k, v in terms.items():
             self._episode_sums[k] = self._episode_sums.get(k, torch.zeros(self.num_envs, device=self.device)) + v
         return total
@@ -298,3 +315,4 @@ class G1ImitationEnv(DirectRLEnv):
         self.robot.write_joint_state_to_sim(joint_pos, joint_vel, None, env_ids)
         self.actions[env_ids] = 0.0
         self.prev_actions[env_ids] = 0.0
+        self.prev_joint_vel[env_ids] = 0.0

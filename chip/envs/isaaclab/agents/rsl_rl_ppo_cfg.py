@@ -41,3 +41,11 @@ class G1ImitationTrumansPPORunnerCfg(G1ImitationPPORunnerCfg):
     experiment_name = "chip_stage1_trumans"
     max_iterations = 6000
     save_interval = 200
+
+
+@configclass
+class G1ImitationTrumansSmoothPPORunnerCfg(G1ImitationTrumansPPORunnerCfg):
+    """平滑版专家：从 chip_stage1_trumans 的检查点续训（train_stage1.py --init_from），1500 轮够收敛。"""
+    experiment_name = "chip_stage1_trumans_smooth"
+    max_iterations = 1500
+    save_interval = 250

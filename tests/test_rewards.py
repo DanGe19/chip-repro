@@ -126,3 +126,21 @@ def test_anchor_lin_vel_term():
     cur["root_lin_vel"] = ref["root_lin_vel"].clone()
     _, terms = imitation_reward(cur, ref, cfg)
     assert torch.allclose(terms["anchor_lin_vel"], torch.full((4,), 0.5))
+
+
+def test_joint_acc_and_torque_penalties():
+    import torch
+    from chip.envs.rewards import RewardCfg, imitation_reward
+    cfg = RewardCfg(terms={}, penalties={"joint_acc": -1e-3, "torque": -1e-2}, dt=0.02)
+    N, D = 4, 29
+    zero = torch.zeros(N, 3); q = torch.tensor([[0, 0, 0, 1.0]]).repeat(N, 1)
+    st = {"anchor_pos": zero, "anchor_rot": q, "dof_pos": torch.zeros(N, D), "dof_vel": torch.zeros(N, D),
+          "body_pos": torch.zeros(N, 2, 3), "body_lin_vel": torch.zeros(N, 2, 3), "root_lin_vel": zero, "root_ang_vel": zero}
+    jv = torch.ones(N, D); pjv = torch.zeros(N, D); tau = torch.full((N, D), 2.0)
+    total, terms = imitation_reward(st, st, cfg, joint_vel=jv, prev_joint_vel=pjv, torque=tau)
+    assert torch.allclose(terms["joint_acc"], torch.full((N,), -1e-3 * D * (1 / 0.02) ** 2))
+    assert torch.allclose(terms["torque"], torch.full((N,), -1e-2 * D * 4.0))
+    assert (total < 0).all()
+    # 不给相应输入时不报错、也不产生该项
+    _, terms2 = imitation_reward(st, st, cfg)
+    assert "joint_acc" not in terms2 and "torque" not in terms2

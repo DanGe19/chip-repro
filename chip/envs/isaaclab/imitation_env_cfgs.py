@@ -31,3 +31,13 @@ class G1ImitationTrumansEnvCfg(G1ImitationEnvCfg):
     motion_sources = ("trumans",)
     action_rate_scale = 0.1
     termination_pos_thr = 1.0
+
+
+@configclass
+class G1ImitationTrumansSmoothEnvCfg(G1ImitationTrumansEnvCfg):
+    """平滑版（2026-12-04）：11/29 的专家手臂/腰加速度是参考的 30 倍、速度谱 94% 在 4 Hz 以上。
+    动作变化率惩罚恢复到 1×，加关节加速度 + 力矩惩罚和观测噪声；从 chip_stage1_trumans 的 model_5999 续训。"""
+    action_rate_scale = 1.0
+    joint_acc_penalty = 2.5e-7
+    torque_penalty = 2.0e-5
+    obs_noise_scale = 1.0

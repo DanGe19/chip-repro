@@ -140,12 +140,16 @@ def imitation_reward(cur: dict, ref: dict, cfg: RewardCfg,
                      action: Optional[torch.Tensor] = None, prev_action: Optional[torch.Tensor] = None,
                      joint_pos: Optional[torch.Tensor] = None, joint_limits: Optional[torch.Tensor] = None,
                      undesired_contact: Optional[torch.Tensor] = None,
+                     joint_vel: Optional[torch.Tensor] = None, prev_joint_vel: Optional[torch.Tensor] = None,
+                     torque: Optional[torch.Tensor] = None,
                      ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
     """返回 (total (N,), terms)。terms 里每一项都是 (N,) 已乘权重（惩罚为负），方便直接记日志。
 
     action / prev_action      (N,A)   用于 action_rate 惩罚
     joint_pos / joint_limits  (N,D) / (D,2) 用于 joint_limit 惩罚（超限量的 L1）
     undesired_contact         (N,)  bool 或 0/1，不该接触的部位是否有接触
+    joint_vel / prev_joint_vel (N,D) 用于 joint_acc 惩罚：Σ((q̇_t − q̇_{t−1}) / dt)²（抑制抖动）
+    torque                    (N,D)  用于 torque 惩罚：Σ τ²
     """
     N = cur["anchor_pos"].shape[0]
     dev = cur["anchor_pos"].device
@@ -199,7 +203,14 @@ def imitation_reward(cur: dict, ref: dict, cfg: RewardCfg,
         terms["joint_limit"] = P["joint_limit"] * over.sum(dim=-1)
     if "undesired_contact" in P and undesired_contact is not None:
         terms["undesired_contact"] = P["undesired_contact"] * undesired_contact.float()
+    if "joint_acc" in P and joint_vel is not None and prev_joint_vel is not None:
+        terms["joint_acc"] = P["joint_acc"] * ((joint_vel - prev_joint_vel) / cfg.dt).square().sum(dim=-1)
+    if "torque" in P and torque is not None:
+        terms["torque"] = P["torque"] * torque.square().sum(dim=-1)
 
+    if not terms:
+        n = cur["anchor_pos"].shape[0]
+        return torch.zeros(n, device=cur["anchor_pos"].device), terms
     total = torch.stack(list(terms.values()), dim=0).sum(dim=0) * cfg.dt
     return total, terms
 
