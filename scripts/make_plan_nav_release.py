@@ -30,12 +30,14 @@ parser.add_argument("--chip_repro", type=str, default="/data/chip-repro", help="
 
 MPPI_BLOCK = '''
     # ====================== MPPI over the released prior (chip-repro) ======================
-    import importlib.util, json, time
+    import importlib.util, json, sys, time
     import numpy as np
 
     def _load(path, name):
         spec = importlib.util.spec_from_file_location(name, path)
-        mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); return mod
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod                      # @dataclass 需要在 sys.modules 里找到模块
+        spec.loader.exec_module(mod); return mod
 
     repro = Path(args_cli.chip_repro)
     mppi_mod = _load(repro / "chip/planner/mppi.py", "repro_mppi")

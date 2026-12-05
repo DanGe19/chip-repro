@@ -28,17 +28,24 @@ def collect_env_tensors(root: Any, num_envs: int, max_depth: int = 4) -> list[tu
         if isinstance(obj, torch.nn.Module):          # 网络参数不碰
             return
         items = []
-        if isinstance(obj, dict):
-            items = list(obj.items())
-        elif isinstance(obj, (list, tuple)):
-            items = list(enumerate(obj))
-        elif hasattr(obj, "__dict__"):
-            items = [(k, v) for k, v in vars(obj).items() if k not in SKIP_ATTRS]
+        try:
+            if isinstance(obj, dict):
+                items = list(obj.items())
+            elif isinstance(obj, (list, tuple)):
+                items = list(enumerate(obj))
+            else:
+                d = getattr(obj, "__dict__", None)
+                if isinstance(d, dict):
+                    items = [(k, v) for k, v in d.items() if k not in SKIP_ATTRS]
+        except Exception:          # 某些对象的属性访问会抛异常（如代理对象），跳过
+            return
         for k, v in items:
+            if v is None or isinstance(v, (str, bytes, int, float, bool, type)):
+                continue
             if isinstance(v, torch.Tensor):
                 if v.dim() >= 1 and v.shape[0] == num_envs and not v.is_sparse:
                     found.append((obj, k, v))
-            elif isinstance(v, (dict, list, tuple)) or (hasattr(v, "__dict__") and not isinstance(v, type)):
+            elif isinstance(v, (dict, list, tuple)) or isinstance(getattr(v, "__dict__", None), dict):
                 visit(v, depth + 1)
 
     visit(root, 0)
