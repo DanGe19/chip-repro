@@ -89,7 +89,8 @@ class G1ImitationEnvCfg(DirectRLEnvCfg):
     action_rate_scale: float = 1.0
     joint_acc_penalty: float = 0.0     # 关节加速度惩罚权重（Unitree 官方走路配置量级 2.5e-7）；0 = 不加
     torque_penalty: float = 0.0        # 力矩惩罚权重（量级 2e-5）；0 = 不加
-    obs_noise_scale: float = 0.0       # 本体观测噪声（训练时加，评估/录像时设 0）：关节角 ±0.01·s、关节速 ±1.5·s、角速 ±0.2·s、重力/四元数 ±0.05·s     # 乘到论文的 action_rate 惩罚上；前期可调小（课程），学会走路后再调回 1
+    obs_noise_scale: float = 0.0
+    penalty_warmup_steps: int = 0      # >0：action_rate/joint_acc/torque 三项惩罚的权重从 0 线性升到目标值，历时这么多环境步（24 步/轮）       # 本体观测噪声（训练时加，评估/录像时设 0）：关节角 ±0.01·s、关节速 ±1.5·s、角速 ±0.2·s、重力/四元数 ±0.05·s     # 乘到论文的 action_rate 惩罚上；前期可调小（课程），学会走路后再调回 1
     termination_height: float = 0.3
     early_termination: bool = True
     reset_time_mode: str = "random"    # "random" = RSI（训练）；"start" = 总从片段开头开始（评估/录像）
@@ -246,6 +247,12 @@ class G1ImitationEnv(DirectRLEnv):
         cur = self._cur_state()
         ref = self._ref_state(0.0)
         cur.pop("body_rot")      # 参考没有刚体朝向，这一项跳过；接触惩罚等加了 ContactSensor 再上
+        if self.cfg.penalty_warmup_steps > 0:
+            if not hasattr(self, "_penalty_base"):
+                self._penalty_base = {k: self.reward_cfg.penalties[k] for k in ("action_rate", "joint_acc", "torque") if k in self.reward_cfg.penalties}
+            f = min(1.0, self.common_step_counter / self.cfg.penalty_warmup_steps)
+            for k, v in self._penalty_base.items():
+                self.reward_cfg.penalties[k] = v * f
         total, terms = imitation_reward(
             cur, ref, self.reward_cfg,
             action=self.actions, prev_action=self.prev_actions,

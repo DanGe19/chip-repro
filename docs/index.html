@@ -36,7 +36,7 @@
   <p class="sub">
     Reproducing <a href="https://arxiv.org/abs/2609.06591">Unifying Physics-Based Humanoid Interaction with a Context-Conditioned Interaction Prior</a>
     (Li, Chen, Wong — SIGGRAPH Asia 2026) in IsaacLab, as a base for a sampling-based planner (MPPI/CEM) on top.
-    Code: <a href="https://github.com/DanGe19/chip-repro">github.com/DanGe19/chip-repro</a>. Last updated: <span id="date">2026-11-29</span>.
+    Code: <a href="https://github.com/DanGe19/chip-repro">github.com/DanGe19/chip-repro</a>. Last updated: <span id="date">2026-12-04</span>.
   </p>
 
   <h2>Data</h2>
@@ -56,7 +56,10 @@
   </p>
 
   <h2>Retargeted reference motions <span class="tag">kinematic replay, no physics</span></h2>
-  <p>Human motion (SMPL-X) → G1 (29 DoF) via GMR. MuJoCo renders of the retargeting output; objects are drawn from the dataset's tracked poses.</p>
+  <p>Human motion (SMPL-X) → G1 (29 DoF) via <a href="https://github.com/YanjieZe/GMR">GMR</a> (General Motion Retargeting, an optimization-based IK retargeter; not
+    human mesh recovery). MuJoCo renders of the retargeting output. Nothing in the scene is generated: TRUMANS ships scanned room meshes and per-frame 6-DoF poses of
+    tracked objects (chairs etc.), and we draw those as-is, after applying the same world scale (~0.85, the G1 is shorter than a human) and offset used in retargeting.
+    The scene and objects are render-only for now; the policy does not observe them.</p>
 
   <h3>Locomotion / idle (TRUMANS)</h3>
   <div class="grid" id="loco"></div>
@@ -92,13 +95,45 @@
       so from there on the policy rarely falls; the remaining 5500 iterations only tighten tracking. Right: pelvis position / velocity reward terms (per-step mean; 1 = perfect).
       The plateau at ~0.45 corresponds to a ~13 cm mean pelvis error across all clips, vs. 3.4 cm for the single-clip expert.</figcaption></figure>
 
+  <h3>Known issue — jitter</h3>
+  <p>The full-TRUMANS expert tracks the reference but is far from smooth, visibly so in the arms. Measured on the 8 rollouts above against their reference clips
+    (joint-angle velocity spectra at 50 Hz; <code>scripts/jitter_report.py</code>):</p>
+  <table>
+    <thead><tr><th>Joint group</th><th>Joint acc. RMS, policy / reference</th><th>High-freq share of velocity energy (&gt;4 Hz), reference → policy</th></tr></thead>
+    <tbody>
+      <tr><td>Legs (12)</td><td>6.2×</td><td>0.27 → 0.89</td></tr>
+      <tr><td>Waist (3)</td><td>36×</td><td>0.15 → 0.97</td></tr>
+      <tr><td>Arms (14)</td><td>31×</td><td>0.21 → 0.94</td></tr>
+    </tbody>
+  </table>
+  <p>Cause: the reward only has a (down-weighted) action-rate penalty; arm and waist joints barely affect pelvis tracking, so nothing stops them from chattering. A first-order
+    low-pass on the output (EMA 0.6) only brings the arms down to ~9×, so we are fine-tuning the expert instead (<code>Chip-G1-Imitation-Trumans-Smooth-v0</code>: action-rate
+    penalty restored, plus joint-acceleration and torque penalties, 1500 iterations from the existing checkpoint). Penalty weights had to be ~10× smaller than typical
+    Unitree locomotion configs to keep tracking from collapsing. Results will be posted here.</p>
+
   <h2>Stage II: skill codebook + context prior <span class="tag">VQ-VAE, Transformer</span></h2>
-  <p>Pipeline check on the single-clip expert: 4.1 M proprioception→action samples collected from 2048 envs, a VQ-VAE (1024 codes × 64-d, EMA codebook) tokenizes each
-    step's action, and a 4-layer Transformer predicts the next token from the last 5 proprioception frames (modality-masked context inputs, as in the paper).</p>
+  <p>A VQ-VAE (1024 codes × 64-d, EMA codebook) tokenizes each step of the expert's action, and a 4-layer Transformer prior predicts the next token from the last 5
+    proprioception frames (modality-masked context inputs, as in the paper). The planner below samples in this token space.</p>
+  <h3>Pipeline check on the single-clip expert</h3>
+  <p>4.1 M proprioception→action samples from 2048 envs; held-in data only.</p>
   <figure><img src="stage2_walk_curves.png" alt="Stage II curves" style="width:100%;max-width:1200px;border-radius:6px">
     <figcaption>Left: reconstruction error of the tokenized actions (final mse 0.0012, roughly 1–2° per joint). Middle: codebook perplexity settles at ~770 of 1024 with all 1024 codes
       active — no collapse. Right: the prior reaches 92% top-1 / 99.9% top-5 next-token accuracy. Held-in data; the next run is on the full-TRUMANS expert with a held-out split.</figcaption></figure>
-  <p class="note">Next: collect rollouts from the full-TRUMANS expert → retrain the codebook and prior on them → sampling-based planner (MPPI) over prior tokens for goal-directed navigation.</p>
+  <h3>Full-TRUMANS expert</h3>
+  <p>8.2 M samples from 4096 envs over the screened 1,625 clips, 1 in 20 clips held out. Codebook: reconstruction mse 0.118 (val 0.088), perplexity 923, all 1024 codes active.
+    Prior: 55% top-1 on training clips but only <b>17% top-1 / 44% top-5 on held-out clips</b> (chance is 0.1%), plateauing from step ~8k — it overfits the training clips.
+    The 0.118 reconstruction error corresponds to roughly 10° per joint (vs. ~1° for the single-clip codebook), which turns out to matter: rolling the prior + decoder out
+    open-loop from a standing start, the robot falls after ~1.3 s, whereas the single-clip version stays up. Two fixes are in progress: a smoother expert (the codebook currently
+    spends capacity on the jitter above) and more codebook capacity (residual / two-level quantization, larger decoder).</p>
+
+  <h2>Stage III′: sampling-based planning over prior tokens <span class="tag">MPPI, no training</span></h2>
+  <p>Instead of CHIP's PPO-trained high-level policy, we plan directly in the prior's token space: at each control step, S parallel copies of the robot (Isaac Lab envs restored
+    to the same snapshot) sample a token sequence from the prior, decode it through the codebook, simulate H steps, and are scored on a navigation cost (distance and heading
+    to a goal, fall penalty, plus a small prior log-likelihood term). Weights <code>exp(−J/λ)</code> update the per-step token distribution (CEM-style refinement), the first
+    token is executed, and the horizon rolls forward. The planner itself is validated on a 2-D toy world (reaches a goal around obstacles where prior-only sampling collides;
+    <code>tests/test_mppi.py</code>), and the Isaac Lab snapshot/restore loop now runs end-to-end (<code>scripts/plan_nav.py</code>). First G1 runs move toward the goal
+    (2.0 → 1.7 m in 1 s) but fall at ~1.4 s for the open-loop reason above; a navigation demo is gated on the Stage II fixes.</p>
+  <p class="note">Next: smooth expert → re-collect → Stage II v2 → navigation demo video.</p>
 </main>
 
 <script>

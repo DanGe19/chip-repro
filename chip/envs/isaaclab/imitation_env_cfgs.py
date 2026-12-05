@@ -41,7 +41,10 @@ class G1ImitationTrumansSmoothEnvCfg(G1ImitationTrumansEnvCfg):
     # 缩小 10 倍：起步时惩罚合计约 -0.5/步，占总奖励 1/4 以内。
     # 第 2 次 (2.5e-8 / 1e-6 / 噪声 0.5 / action_rate 1.0)：action_rate 单项 -1.36/步，旧策略对噪声过敏→更抖→更罚，41 轮回合长度 58。
     # 第 3 次：先不加噪声，action_rate 0.3，PPO 学习率降到 3e-4（见 PPORunnerCfg）。
-    action_rate_scale = 0.3
-    joint_acc_penalty = 2.5e-8
-    torque_penalty = 1.0e-6
+    # 第 3 次 (0.3 / 2.5e-8 / 1e-6) 1500 轮：跟踪 0.46 没掉，但抖动只降 15%（手臂加速度 31×→26×），剂量不够。
+    # 第 4 次：×5，并开 300 轮课程式爬升防弃疗；从第 3 次的 model_1499 继续。
+    action_rate_scale = 1.0
+    joint_acc_penalty = 1.25e-7
+    torque_penalty = 5.0e-6
     obs_noise_scale = 0.0
+    penalty_warmup_steps = 24 * 300
