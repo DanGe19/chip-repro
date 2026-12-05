@@ -65,3 +65,11 @@ class G1ImitationTrumansSmoothPPORunnerCfg(G1ImitationTrumansPPORunnerCfg):
         desired_kl=0.01,
         max_grad_norm=1.0,
     )
+
+
+@configclass
+class G1ImitationTrumansSmoothScratchPPORunnerCfg(G1ImitationTrumansPPORunnerCfg):
+    """从头训的平滑专家：原学习率 1e-3，2000 轮。"""
+    experiment_name = "chip_stage1_trumans_smooth_scratch"
+    max_iterations = 2000
+    save_interval = 250

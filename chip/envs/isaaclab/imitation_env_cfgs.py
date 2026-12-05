@@ -48,3 +48,11 @@ class G1ImitationTrumansSmoothEnvCfg(G1ImitationTrumansEnvCfg):
     torque_penalty = 5.0e-6
     obs_noise_scale = 0.0
     penalty_warmup_steps = 24 * 300
+
+
+@configclass
+class G1ImitationTrumansSmoothScratchEnvCfg(G1ImitationTrumansSmoothEnvCfg):
+    """从头训的平滑专家（备选）：全量专家 500 轮就不摔，所以 2000 轮够。
+    惩罚前 500 轮为 0（先学会走），500→1000 轮线性升到目标值。"""
+    penalty_warmup_steps = 24 * 1000
+    penalty_warmup_delay_steps = 24 * 500

@@ -19,6 +19,8 @@ mkdir -p /run/sshd ~/.ssh && chmod 700 ~/.ssh
 # RunPod 把账户里的公钥放在 $PUBLIC_KEY，但迁移出来的 Pod 里这个变量常是空的，所以把 Mac 的公钥也直接写上
 echo "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDtx4r6WikcPgEy/4b0eos2AVxKcSRNo6rvzff1qRlj3 jychen227@gmail.com" >> ~/.ssh/authorized_keys
 if [ -n "${PUBLIC_KEY:-}" ]; then echo "$PUBLIC_KEY" >> ~/.ssh/authorized_keys; fi
+# 其他合作者的公钥：放在网络盘 /data/authorized_keys_extra（一行一个），重新部署后自动生效
+if [ -f /data/authorized_keys_extra ]; then cat /data/authorized_keys_extra >> ~/.ssh/authorized_keys; fi
 sort -u -o ~/.ssh/authorized_keys ~/.ssh/authorized_keys; chmod 600 ~/.ssh/authorized_keys
 sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin prohibit-password/' /etc/ssh/sshd_config
 pgrep -x sshd >/dev/null || /usr/sbin/sshd
