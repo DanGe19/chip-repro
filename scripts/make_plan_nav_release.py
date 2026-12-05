@@ -23,6 +23,9 @@ parser.add_argument("--mppi_repeat", type=int, default=3)
 parser.add_argument("--mppi_iters", type=int, default=1)
 parser.add_argument("--mppi_lam", type=float, default=0.5)
 parser.add_argument("--mppi_topk", type=int, default=32)
+parser.add_argument("--mppi_progress", type=float, default=0.0)
+parser.add_argument("--mppi_stab_scale", type=float, default=1.0)
+parser.add_argument("--mppi_crouch", type=float, default=0.0)
 parser.add_argument("--mppi_prior_weight", type=float, default=0.05)
 parser.add_argument("--mppi_out", type=str, default="/data/inspect/nav_release")
 parser.add_argument("--mppi_episodes", type=int, default=1, help="评测局数；每局 env.reset() 抽新的起点/目标（种子 = mppi_seed + 局号）")
@@ -86,7 +89,9 @@ MPPI_BLOCK = '''
         a = player.get_action(obs_dict, is_deterministic=True)
         return a["A_LLC"] if isinstance(a, dict) else a
 
-    world = world_mod.ReleaseNavWorld(uenv)
+    nav_cost = world_mod.NavCost(progress_weight=args_cli.mppi_progress, crouch_height=args_cli.mppi_crouch,
+                                 height_weight=5.0 * args_cli.mppi_stab_scale, tilt_weight=2.0 * args_cli.mppi_stab_scale)
+    world = world_mod.ReleaseNavWorld(uenv, cost=nav_cost)
     cfg = mppi_mod.MPPIConfig(horizon=args_cli.mppi_horizon, num_samples=uenv.num_envs, iters=args_cli.mppi_iters,
                               lam=args_cli.mppi_lam, prior_weight=args_cli.mppi_prior_weight, top_k=args_cli.mppi_topk,
                               token_repeat=args_cli.mppi_repeat, seed=0)

@@ -77,6 +77,11 @@ class NavCost:
     height_weight: float = 5.0        # |h − nominal_height|（米）
     nominal_height: float = 0.78
     tilt_weight: float = 2.0          # 躯干倾角 / 30°
+    # 走快一点：朝目标方向的前进速度有奖（负代价），单位 m/s
+    progress_weight: float = 0.0
+    # 兜底硬项：骨盆低于 crouch_height 直接重罚（半蹲着挪的局面）
+    crouch_height: float = 0.0
+    crouch_penalty: float = 20.0
 
 
 class ReleaseNavWorld:
@@ -168,7 +173,15 @@ class ReleaseNavWorld:
         head_err = 1 - torch.cos(torch.atan2(delta[:, 1], delta[:, 0]) - heading)
         h = self.env.robot.data.root_pos_w[:, 2]
         stab = c.height_weight * (h - c.nominal_height).abs() + c.tilt_weight * (self._tilt_deg() / 30.0)
-        return c.goal_weight * dist + c.heading_weight * head_err * (dist > 0.5).float() + stab
+        if c.crouch_height > 0:
+            stab = stab + c.crouch_penalty * (h < c.crouch_height).float()
+        cost = c.goal_weight * dist + c.heading_weight * head_err * (dist > 0.5).float() + stab
+        if c.progress_weight > 0:
+            # 速度在目标方向上的投影；离目标 < 0.3 m 已算成功，不再奖励冲刺
+            v = self.env.robot.data.root_lin_vel_w[:, :2]
+            toward = (v * delta).sum(-1) / dist.clamp_min(1e-3)
+            cost = cost - c.progress_weight * toward.clamp(max=1.5) * (dist > 0.3).float()
+        return cost
 
     # ---------------------------------------------------------- 快照 / 恢复
     def take_snapshot(self) -> None:
