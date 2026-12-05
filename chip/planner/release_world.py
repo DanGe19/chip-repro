@@ -17,9 +17,10 @@ import torch
 SKIP_ATTRS = {"sim", "scene", "robot", "cfg", "viewport_camera_controller", "_window", "render_mode"}
 
 
-def collect_env_tensors(root: Any, num_envs: int, max_depth: int = 4) -> list[tuple[Any, Any, torch.Tensor]]:
-    """递归收集 (容器, 键/属性名, 张量)：张量第一维 == num_envs 的都算。容器可以是对象 / dict / list。"""
-    found, seen = [], set()
+def collect_env_tensors(root: Any, num_envs: int, max_depth: int = 4, seen: set | None = None) -> list[tuple[Any, Any, torch.Tensor, int]]:
+    """递归收集 (容器, 键/属性名, 张量, 环境轴)：张量第 0 维或第 1 维 == num_envs 的都算（执行器延迟缓冲是 (len, N, D)）。"""
+    found = []
+    seen = set() if seen is None else seen
 
     def visit(obj, depth):
         if depth > max_depth or id(obj) in seen:
@@ -43,8 +44,12 @@ def collect_env_tensors(root: Any, num_envs: int, max_depth: int = 4) -> list[tu
             if v is None or isinstance(v, (str, bytes, int, float, bool, type)):
                 continue
             if isinstance(v, torch.Tensor):
-                if v.dim() >= 1 and v.shape[0] == num_envs and not v.is_sparse:
-                    found.append((obj, k, v))
+                if v.is_sparse or v.dim() < 1:
+                    continue
+                if v.shape[0] == num_envs:
+                    found.append((obj, k, v, 0))
+                elif v.dim() >= 2 and v.shape[1] == num_envs and num_envs > 8:   # 避免把 (K, 29) 之类误认
+                    found.append((obj, k, v, 1))
             elif isinstance(v, (dict, list, tuple)) or isinstance(getattr(v, "__dict__", None), dict):
                 visit(v, depth + 1)
 
@@ -71,9 +76,14 @@ class ReleaseNavWorld:
         self.cost = cost or NavCost()
         self.dt = env.step_dt
         self._tensors = collect_env_tensors(env, self.S)
+        # robot 被 SKIP 了（物理句柄），但执行器的延迟缓冲必须快照：单独扫 env.robot.actuators
+        try:
+            self._tensors += collect_env_tensors(dict(env.robot.actuators), self.S, max_depth=5)
+        except Exception as e:  # noqa: BLE001
+            print("[ReleaseNavWorld] 扫描执行器失败（忽略）:", e, flush=True)
         # 机器人物理状态单独处理
         if verbose:
-            names = sorted({f"{type(h).__name__}.{k}" for h, k, _ in self._tensors})
+            names = sorted({f"{type(h).__name__}.{k}[axis{ax}]" for h, k, _, ax in self._tensors})
             print(f"[ReleaseNavWorld] 登记 {len(self._tensors)} 个按环境索引的张量，例如：", names[:12], flush=True)
         self._snap = None
         self._last_obs = None
@@ -143,7 +153,7 @@ class ReleaseNavWorld:
     def take_snapshot(self) -> None:
         d = self.env.robot.data
         self._snap = {
-            "tensors": [t[0].clone() for _, _, t in self._tensors],
+            "tensors": [t.select(ax, 0).clone() for _, _, t, ax in self._tensors],
             "root_link_pose": d.root_link_state_w[0, :7].clone(),
             "root_com_vel": d.root_com_state_w[0, 7:].clone(),
             "jpos": d.joint_pos[0].clone(), "jvel": d.joint_vel[0].clone(),
@@ -154,8 +164,8 @@ class ReleaseNavWorld:
     def reset_to_snapshot(self, S: int) -> None:
         assert S == self.S
         s, env = self._snap, self.env
-        for (holder, k, t), v in zip(self._tensors, s["tensors"]):
-            t[:] = v.unsqueeze(0).expand_as(t)
+        for (holder, k, t, ax), v in zip(self._tensors, s["tensors"]):
+            t.copy_(v.unsqueeze(ax).expand_as(t))
         pose = s["root_link_pose"][None].repeat(S, 1).clone()
         pose[:, :3] = pose[:, :3] - env.scene.env_origins[0] + env.scene.env_origins
         env.robot.write_root_link_pose_to_sim(pose)
@@ -171,7 +181,7 @@ class ReleaseNavWorld:
         return self.observe()              # 这里返回整个 obs dict，交给 prior_logits 回调
 
     def prop(self):
-        return self._last_obs if self._last_obs is not None else self.observe()
+        return self.observe()               # observe() 自带"每个物理状态只推进一次历史"的保护
 
     def step(self, actions: torch.Tensor):
         self._physics_step(actions)
