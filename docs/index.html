@@ -36,7 +36,7 @@
   <p class="sub">
     Reproducing <a href="https://arxiv.org/abs/2609.06591">Unifying Physics-Based Humanoid Interaction with a Context-Conditioned Interaction Prior</a>
     (Li, Chen, Wong — SIGGRAPH Asia 2026) in IsaacLab, as a base for a sampling-based planner (MPPI/CEM) on top.
-    Code: <a href="https://github.com/DanGe19/chip-repro">github.com/DanGe19/chip-repro</a>. Last updated: <span id="date">2026-12-04</span>.
+    Code: <a href="https://github.com/DanGe19/chip-repro">github.com/DanGe19/chip-repro</a>. Last updated: <span id="date">2026-12-05</span>.
   </p>
 
   <h2>Data</h2>
@@ -127,17 +127,31 @@
     spends capacity on the jitter above) and more codebook capacity (residual / two-level quantization, larger decoder).</p>
 
   <h2>Stage III′: sampling-based planning over prior tokens <span class="tag">MPPI, no training</span></h2>
-  <p>Instead of CHIP's PPO-trained high-level policy, we plan directly in the prior's token space: at each control step, S parallel copies of the robot (Isaac Lab envs restored
-    to the same snapshot) sample a token sequence from the prior, decode it through the codebook, simulate H steps, and are scored on a navigation cost (distance and heading
-    to a goal, fall penalty, plus a small prior log-likelihood term). Weights <code>exp(−J/λ)</code> update the per-step token distribution (CEM-style refinement), the first
-    token is executed, and the horizon rolls forward. The planner itself is validated on a 2-D toy world (reaches a goal around obstacles where prior-only sampling collides;
-    <code>tests/test_mppi.py</code>), and the Isaac Lab snapshot/restore loop now runs end-to-end (<code>scripts/plan_nav.py</code>). First G1 runs move toward the goal
-    (2.0 → 1.7 m in 1 s) but fall at ~1.4 s for the open-loop reason above; a navigation demo is gated on the Stage II fixes.</p>
-  <p class="note"><b>Update 2026-12-04:</b> the CHIP authors released their code and the navigation / loco-manipulation checkpoints on Dec 2
-    (<a href="https://github.com/jiann-li/chip_release">jiann-li/chip_release</a>; Isaac Lab + RL-Games). The checkpoints contain the trained codebook, decoder and
-    context prior, and their actuator model (low-gain, over-damped PD with 0–4 step delay, BeyondMimic-style) is what keeps their experts smooth. Next step is to switch
-    the base to their release — our retargeted / screened TRUMANS clips fill in the training motions they have not released yet — and to run our token-space MPPI on
-    their prior, with their PPO navigation policy as the baseline. Notes: <code>docs/chip_release_notes.md</code>.</p>
+  <p>Instead of CHIP's PPO-trained high-level policy, we plan directly in the prior's token space. At each control step, S parallel copies of the robot
+    (Isaac Lab envs restored to the same snapshot) sample a token sequence from the prior, decode it through the codebook, simulate H steps, and are scored on a
+    navigation cost (distance and heading to the goal, soft stability terms, fall penalty, a small prior log-likelihood term). Weights <code>exp(−J/λ)</code> on
+    standardised costs update the per-step token distribution, the first token is executed for a few steps, and the horizon rolls forward. Nothing is trained.</p>
+  <p><b>Since 2026-12-05 this runs on the authors' released prior.</b> The <code>navigation.pth</code> checkpoint of
+    <a href="https://github.com/jiann-li/chip_release">chip_release</a> contains the frozen codebook, decoder and context prior; we wrap their Isaac Lab
+    scene-navigation environment (<code>chip/planner/release_world.py</code>: snapshot/restore of ~135 per-env tensors incl. the actuator delay buffers,
+    <code>env_spacing=0</code> so all copies share the scene) and run the same planner (<code>chip/planner/mppi.py</code>). The planner core is validated on a
+    2-D toy world (<code>tests/test_mppi.py</code>).</p>
+  <h3>Navigation: planner vs. the paper's PPO policy, same prior, same episodes</h3>
+  <p>Scene-navigation Play task of the release (one scanned room, random start/goal pairs, success = within 0.3 m), 10 episodes with the same seeds for every
+    method, 8 s budget, S = 128 copies, horizon 30 steps (0.6 s), token held for 3 steps, λ = 1 on standardised costs, sampling restricted to the prior's top-32 tokens.</p>
+  <table id="nav-table">
+    <thead><tr><th>Method</th><th>Trained for the task?</th><th>Success</th><th>Falls</th><th>Mean time to goal (successes)</th></tr></thead>
+    <tbody>
+      <tr><td>Prior only (sample tokens from the context prior)</td><td>no</td><td>0 / 10</td><td>0</td><td>—</td></tr>
+      <tr><td>CHIP high-level policy (PPO + CFG, <code>navigation.pth</code>)</td><td>yes</td><td>10 / 10</td><td>0</td><td id="t-policy">2.7 s</td></tr>
+      <tr><td><b>Token-space MPPI (ours)</b></td><td><b>no</b></td><td id="s-mppi">5 / 10 (3 timeouts)</td><td id="f-mppi">2</td><td id="t-mppi">5.6 s</td></tr>
+    </tbody>
+  </table>
+  <p class="note">Reading the table: with zero task training the planner gets the robot to the goal in half the episodes, where sampling the prior alone never does; the trained PPO policy is still better (10/10) and twice as fast. Of the five failures, two are falls (the soft stability cost is too weak) and three are timeouts within 0.4–1.6 m of the goal (the planner slows into small steps near the goal because the top-k weighting averages tokens). Both are cost-shaping issues, not training.</p>
+<p class="note"><b>Closest related work</b> (found 5 Dec): <a href="https://arxiv.org/abs/2611.27338">Latent Jacobian Steer</a> (Nov 2026) steers a frozen BFM-Zero controller on the G1 with CEM in its continuous latent, simulator in the loop, no policy training — contact-rich tasks; <a href="https://arxiv.org/abs/2610.24675">FIBER</a> (Oct 2026) trains an offline flow planner in a frozen BFM latent; <a href="https://arxiv.org/abs/2312.02682">H-GAP</a> (2024) plans in a VQ token space with a learned dynamics model. Ours differs in using a discrete codebook with the context prior as the proposal distribution, the physics simulator as the model, and a like-for-like comparison with the RL high-level policy of the same system.</p>
+<p class="note">Caveats: short episodes (start distance 1.8–2.8 m) and one scene; the planner runs ~50× slower than real time at S = 128 (each control step
+    simulates 128 × 30 steps and runs the prior 10 times), so this is an offline planner for now. Numbers will be extended to longer paths and more scenes.</p>
+  <p class="note">Next: more episodes / scenes, obstacle-avoidance costs from the heightmap, and a video of planner vs. policy (rendered in MuJoCo from logged states).</p>
 </main>
 
 <script>
