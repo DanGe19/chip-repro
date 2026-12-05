@@ -1,0 +1,130 @@
+"""从 chip_release 的 scripts/rl_games/run.py 生成一个 MPPI 版入口 plan_nav_mppi.py（放在他们仓库里，这样 hydra / 包路径都和官方一致）。
+
+    python scripts/make_plan_nav_release.py --release /data/chip_release
+然后在 /data/chip_release 下：
+    isaaclab.sh -p scripts/rl_games/plan_nav_mppi.py --test --task Unitree-G1-SceneNavigation-Play-v0 --num_envs 256 \
+        --cfg_train vq_prior_ppo_nav --checkpoint checkpoints/navigation.pth env.enable_depthmap=false --headless \
+        --mppi_steps 400 --mppi_horizon 30 --mppi_repeat 3 --mppi_lam 0.5 --mppi_topk 32 --mppi_mode mppi
+
+两个仓库的包都叫 `chip`，所以我们的 mppi.py / release_world.py 用 importlib 按文件路径加载，不走包导入。
+"""
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parents[1]
+
+MPPI_ARGS = '''
+parser.add_argument("--mppi_mode", choices=["mppi", "prior", "policy"], default="mppi", help="mppi=我们的规划器；prior=只按先验采样；policy=他们的 PPO 高层策略（对照）")
+parser.add_argument("--mppi_steps", type=int, default=400)
+parser.add_argument("--mppi_horizon", type=int, default=30)
+parser.add_argument("--mppi_repeat", type=int, default=3)
+parser.add_argument("--mppi_iters", type=int, default=1)
+parser.add_argument("--mppi_lam", type=float, default=0.5)
+parser.add_argument("--mppi_topk", type=int, default=32)
+parser.add_argument("--mppi_prior_weight", type=float, default=0.05)
+parser.add_argument("--mppi_out", type=str, default="/data/inspect/nav_release")
+parser.add_argument("--chip_repro", type=str, default="/data/chip-repro", help="我们的仓库路径（加载 mppi.py / release_world.py）")
+'''
+
+MPPI_BLOCK = '''
+    # ====================== MPPI over the released prior (chip-repro) ======================
+    import importlib.util, json, time
+    import numpy as np
+
+    def _load(path, name):
+        spec = importlib.util.spec_from_file_location(name, path)
+        mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); return mod
+
+    repro = Path(args_cli.chip_repro)
+    mppi_mod = _load(repro / "chip/planner/mppi.py", "repro_mppi")
+    world_mod = _load(repro / "chip/planner/release_world.py", "repro_release_world")
+
+    player = runner.create_player()
+    player.restore(resume_path)
+    net = player.model.a2c_network                    # vq_prior_upper_level_network_builder.Network
+    pi_net = net.pi_net                               # HierarchicalNet: encoder / quantizer / decoder / prior
+    uenv = env.unwrapped
+    dev = uenv.device
+    K = pi_net.quantizer.codebook_size if hasattr(pi_net.quantizer, "codebook_size") else 1024
+    print(f"[mppi] pi_net: {type(pi_net).__name__}, K={K}, S={uenv.num_envs}, mode={args_cli.mppi_mode}", flush=True)
+
+    @torch.no_grad()
+    def prior_logits(obs_dict):
+        # TODO 核对：prior(obs_dict) 返回的分布对象的 logits 属性名；CFG 版用 pi_net.wrapped_prior
+        dist = pi_net.prior(obs_dict)
+        return dist.logits if hasattr(dist, "logits") else dist
+
+    @torch.no_grad()
+    def decode(obs_dict, tok):
+        z = pi_net._dequantize(tok)
+        a = pi_net.decoder(obs_dict, z)
+        return a if torch.is_tensor(a) else a[0]
+
+    @torch.no_grad()
+    def policy_action(obs_dict):
+        # 他们的高层策略：encoder(obs) → z 的分布 → 解码；用 player 的推理路径最稳妥
+        return player.get_action(obs_dict, is_deterministic=True)
+
+    world = world_mod.ReleaseNavWorld(uenv)
+    cfg = mppi_mod.MPPIConfig(horizon=args_cli.mppi_horizon, num_samples=uenv.num_envs, iters=args_cli.mppi_iters,
+                              lam=args_cli.mppi_lam, prior_weight=args_cli.mppi_prior_weight, top_k=args_cli.mppi_topk,
+                              token_repeat=args_cli.mppi_repeat, seed=0)
+    planner = mppi_mod.TokenMPPI(cfg, prior_logits, decode, K, device=dev)
+
+    env.reset()
+    world.take_snapshot()
+    log, tok, t0 = [], None, time.time()
+    for t in range(args_cli.mppi_steps):
+        obs = world.observe()
+        if args_cli.mppi_mode == "mppi":
+            if t % cfg.token_repeat == 0:
+                res = planner.plan(world); tok = res.token
+                info = {"best": res.best_cost, "ess": res.ess}
+            action = decode({k: v[:1] for k, v in world.observe().items()}, tok[None])[0]
+        elif args_cli.mppi_mode == "prior":
+            if t % cfg.token_repeat == 0:
+                tok = torch.distributions.Categorical(logits=prior_logits({k: v[:1] for k, v in obs.items()})).sample()[0]
+            info = {}
+            action = decode({k: v[:1] for k, v in obs.items()}, tok[None])[0]
+        else:
+            action = policy_action({k: v[:1] for k, v in obs.items()})[0]; info = {}
+        r = world.real_step(action)
+        log.append({"t": t * world.dt, **r, **info})
+        if t % 25 == 0:
+            print(f"[mppi] t={t * world.dt:5.2f}s dist {r['dist']:.2f} h {r['height']:.2f} {info}  ({time.time() - t0:.0f}s)", flush=True)
+        if r["fallen"] or r["dist"] < 0.3:
+            print(f"[mppi] 结束于 {t * world.dt:.2f}s：{'摔倒' if r['fallen'] else '到达'}", flush=True); break
+    out = Path(args_cli.mppi_out); out.mkdir(parents=True, exist_ok=True)
+    name = f"{args_cli.mppi_mode}_S{uenv.num_envs}_H{args_cli.mppi_horizon}"
+    (out / f"{name}.json").write_text(json.dumps({"args": vars(args_cli), "log": log}, default=str))
+    print(f"[mppi] 完成 {len(log)} 步 → {out / name}.json", flush=True)
+    env.close()
+    return
+    # =======================================================================================
+'''
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--release", type=Path, default=Path("/data/chip_release"))
+    a = ap.parse_args()
+    src = (a.release / "scripts/rl_games/run.py").read_text()
+    assert "parser.add_argument(\"--eval_episodes\"" in src or "--eval_episodes" in src
+    # 1) 加参数：插在第一个 add_argument 之前
+    i = src.index("parser.add_argument(")
+    src = src[:i] + MPPI_ARGS.strip("\n") + "\n" + src[i:]
+    # 2) 把 runner.run 那段换成 MPPI 块
+    j = src.index("    try:\n        runner.run(")
+    k = src.index("if __name__ == \"__main__\":")
+    src = src[:j] + MPPI_BLOCK + "\n\n" + src[k:]
+    if "from pathlib import Path" not in src:
+        src = "from pathlib import Path\n" + src
+    dst = a.release / "scripts/rl_games/plan_nav_mppi.py"
+    dst.write_text(src)
+    print("写入", dst)
+
+
+if __name__ == "__main__":
+    main()

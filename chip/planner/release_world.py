@@ -1,0 +1,167 @@
+"""把作者开源环境（chip_release 的 UnitreeG1MultitaskEnv / SceneNavigation）包装成 TokenMPPI 的 World。
+
+和 isaac_world.py 的区别：他们的环境内部状态多（本体历史缓冲、关键帧特征、任务管理器的目标、状态估计器…），
+所以快照/恢复用"通用广播"：初始化时扫一遍 env 及其子对象，登记所有第一维 == num_envs 的张量；
+快照 = 各张量第 0 号环境那一片的拷贝；恢复 = 把它广播到全部 S 个环境，再把机器人的物理状态写回 PhysX。
+S 个环境共享同一个场景（SceneNavigation 只有一个 occupancy 文件、平地），目标点也通过广播统一成 env0 的。
+
+草稿：2026-12-05 写于本地，未在 GPU 上跑过。运行时要核对的点用 TODO 标出。
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+import torch
+
+SKIP_ATTRS = {"sim", "scene", "robot", "cfg", "viewport_camera_controller", "_window", "render_mode"}
+
+
+def collect_env_tensors(root: Any, num_envs: int, max_depth: int = 4) -> list[tuple[Any, Any, torch.Tensor]]:
+    """递归收集 (容器, 键/属性名, 张量)：张量第一维 == num_envs 的都算。容器可以是对象 / dict / list。"""
+    found, seen = [], set()
+
+    def visit(obj, depth):
+        if depth > max_depth or id(obj) in seen:
+            return
+        seen.add(id(obj))
+        if isinstance(obj, torch.nn.Module):          # 网络参数不碰
+            return
+        items = []
+        if isinstance(obj, dict):
+            items = list(obj.items())
+        elif isinstance(obj, (list, tuple)):
+            items = list(enumerate(obj))
+        elif hasattr(obj, "__dict__"):
+            items = [(k, v) for k, v in vars(obj).items() if k not in SKIP_ATTRS]
+        for k, v in items:
+            if isinstance(v, torch.Tensor):
+                if v.dim() >= 1 and v.shape[0] == num_envs and not v.is_sparse:
+                    found.append((obj, k, v))
+            elif isinstance(v, (dict, list, tuple)) or (hasattr(v, "__dict__") and not isinstance(v, type)):
+                visit(v, depth + 1)
+
+    visit(root, 0)
+    return found
+
+
+@dataclass
+class NavCost:
+    goal_weight: float = 1.0
+    heading_weight: float = 0.3
+    terminal_scale: float = 10.0
+    fall_height: float = 0.45
+    fall_tilt_deg: float = 60.0
+
+
+class ReleaseNavWorld:
+    """World 协议实现。obs 直接用他们 env 的 obs dict（prop / prop_keyframes / target_location / local_heightmap …）。"""
+
+    def __init__(self, env, cost: NavCost | None = None, verbose: bool = True):
+        self.env = env                      # UnitreeG1MultitaskEnv（已 unwrap）
+        self.S = env.num_envs
+        self.device = env.device
+        self.cost = cost or NavCost()
+        self.dt = env.step_dt
+        self._tensors = collect_env_tensors(env, self.S)
+        # 机器人物理状态单独处理
+        if verbose:
+            names = sorted({f"{type(h).__name__}.{k}" for h, k, _ in self._tensors})
+            print(f"[ReleaseNavWorld] 登记 {len(self._tensors)} 个按环境索引的张量，例如：", names[:12], flush=True)
+        self._snap = None
+        self._last_obs = None
+
+    # ---------------------------------------------------------- 观测 / 目标
+    def observe(self) -> dict:
+        self._last_obs = self.env._get_observations()
+        return self._last_obs
+
+    def goal_xy_w(self) -> torch.Tensor:
+        """目标点世界坐标 (S, 2)。TODO: 核对 SceneNavigation 任务里目标张量的名字（如 task.target_pos_w）。"""
+        task = self.env.task_manager.tasks[0]
+        for name in ("target_pos_w", "goal_pos_w", "target_position_w", "target_pos"):
+            if hasattr(task, name):
+                t = getattr(task, name)
+                return t[:, :2]
+        raise AttributeError("找不到任务目标张量，打印 vars(task).keys() 看一下")
+
+    # ---------------------------------------------------------- 物理推进（绕开 DirectRLEnv.step 的重置逻辑）
+    def _physics_step(self, actions: torch.Tensor) -> None:
+        env = self.env
+        env._pre_physics_step(actions)
+        for _ in range(env.cfg.decimation):
+            env._apply_action()
+            env.scene.write_data_to_sim()
+            env.sim.step(render=False)
+            env.scene.update(dt=env.physics_dt)
+        env._post_physics_step()            # 他们在这里更新 task_manager / state_estimator
+
+    def _pelvis_xy(self):
+        return self.env.robot.data.root_pos_w[:, :2]
+
+    def _fallen(self) -> torch.Tensor:
+        d = self.env.robot.data
+        q = d.root_quat_w
+        w, x, y, z = q.unbind(-1)
+        up_z = 1 - 2 * (x * x + y * y)
+        tilt = torch.rad2deg(torch.acos(up_z.clamp(-1, 1)))
+        return (d.root_pos_w[:, 2] < self.cost.fall_height) | (tilt > self.cost.fall_tilt_deg)
+
+    def _stage_cost(self) -> torch.Tensor:
+        c = self.cost
+        delta = self.goal_xy_w() - self._pelvis_xy()
+        dist = delta.norm(dim=-1)
+        q = self.env.robot.data.root_quat_w
+        w, x, y, z = q.unbind(-1)
+        heading = torch.atan2(2 * (x * y + w * z), 1 - 2 * (y * y + z * z))
+        head_err = 1 - torch.cos(torch.atan2(delta[:, 1], delta[:, 0]) - heading)
+        return c.goal_weight * dist + c.heading_weight * head_err * (dist > 0.5).float()
+
+    # ---------------------------------------------------------- 快照 / 恢复
+    def take_snapshot(self) -> None:
+        d = self.env.robot.data
+        self._snap = {
+            "tensors": [t[0].clone() for _, _, t in self._tensors],
+            "root_link_pose": d.root_link_state_w[0, :7].clone(),
+            "root_com_vel": d.root_com_state_w[0, 7:].clone(),
+            "jpos": d.joint_pos[0].clone(), "jvel": d.joint_vel[0].clone(),
+        }
+
+    def reset_to_snapshot(self, S: int) -> None:
+        assert S == self.S
+        s, env = self._snap, self.env
+        for (holder, k, t), v in zip(self._tensors, s["tensors"]):
+            t[:] = v.unsqueeze(0).expand_as(t)
+        pose = s["root_link_pose"][None].repeat(S, 1).clone()
+        pose[:, :3] = pose[:, :3] - env.scene.env_origins[0] + env.scene.env_origins
+        env.robot.write_root_link_pose_to_sim(pose)
+        env.robot.write_root_com_velocity_to_sim(s["root_com_vel"][None].repeat(S, 1).clone())
+        env.robot.write_joint_state_to_sim(s["jpos"][None].repeat(S, 1), s["jvel"][None].repeat(S, 1), None, None)
+        env.scene.write_data_to_sim()
+        env.scene.update(dt=0.0)
+
+    # ---------------------------------------------------------- World 协议
+    def prop_hist(self):
+        return self.observe()              # 这里返回整个 obs dict，交给 prior_logits 回调
+
+    def prop(self):
+        return self._last_obs if self._last_obs is not None else self.observe()
+
+    def step(self, actions: torch.Tensor):
+        self._physics_step(actions)
+        return self._stage_cost() * self.dt, self._fallen()
+
+    def terminal_cost(self):
+        dist = (self.goal_xy_w() - self._pelvis_xy()).norm(dim=-1)
+        return self.cost.terminal_scale * dist * self.dt
+
+    # ---------------------------------------------------------- 真实步
+    def real_step(self, action: torch.Tensor) -> dict:
+        if action.dim() == 1:
+            action = action[None].expand(self.S, -1)
+        if self._snap is not None:
+            self.reset_to_snapshot(self.S)
+        self._physics_step(action)
+        self.take_snapshot()
+        dist = float((self.goal_xy_w()[0] - self._pelvis_xy()[0]).norm())
+        return {"dist": dist, "fallen": bool(self._fallen()[0]), "height": float(self.env.robot.data.root_pos_w[0, 2])}
