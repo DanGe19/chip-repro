@@ -16,7 +16,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parents[1]
 
 MPPI_ARGS = '''
-parser.add_argument("--mppi_mode", choices=["mppi", "prior", "policy"], default="mppi", help="mppi=我们的规划器；prior=只按先验采样；policy=他们的 PPO 高层策略（对照）")
+parser.add_argument("--mppi_mode", choices=["mppi", "prior", "policy", "fidelity"], default="mppi", help="mppi=我们的规划器；prior=只按先验采样；policy=他们的 PPO 高层策略（对照）；fidelity=快照/恢复保真度测试")
 parser.add_argument("--mppi_steps", type=int, default=400)
 parser.add_argument("--mppi_horizon", type=int, default=30)
 parser.add_argument("--mppi_repeat", type=int, default=3)
@@ -92,6 +92,38 @@ MPPI_BLOCK = '''
     env.reset()
     world.observe()
     world.take_snapshot()
+
+    if args_cli.mppi_mode == "fidelity":
+        # 从同一快照出发：A) 按先验采 30 个 token（固定种子）跑 30 步并记录 env0/env1 骨盆；B) 恢复快照，同样的 token 再跑一遍；比较。
+        g = torch.Generator(device="cpu").manual_seed(0)
+        toks = []
+        def run_once(record_toks):
+            traj = []
+            for i in range(30):
+                obs = world.prop()
+                if record_toks:
+                    lg = prior_logits(obs)
+                    tk = torch.multinomial(torch.softmax(lg[:1], -1).cpu(), 1, generator=g).squeeze(-1).to(dev).expand(uenv.num_envs)
+                    toks.append(tk.clone())
+                else:
+                    tk = toks[i]
+                a = decode(obs, tk)
+                world.step(a)
+                traj.append(uenv.robot.data.root_pos_w[:2, :3].clone())
+            return torch.stack(traj)                     # (30, 2, 3)
+        A = run_once(True)
+        world.reset_to_snapshot(uenv.num_envs)
+        B = run_once(False)
+        world.reset_to_snapshot(uenv.num_envs)
+        C = run_once(False)
+        d_ab = (A - B).norm(dim=-1); d_bc = (B - C).norm(dim=-1); d_01 = (A[:, 0] - A[:, 1]).norm(dim=-1)
+        print(f"[fidelity] A vs B（恢复一次后重放）env0 偏差: 最大 {d_ab[:,0].max():.4f} m, 末帧 {d_ab[-1,0]:.4f} m", flush=True)
+        print(f"[fidelity] B vs C（再恢复一次）env0 偏差: 最大 {d_bc[:,0].max():.4f} m", flush=True)
+        print(f"[fidelity] 同一轮里 env0 vs env1（应为 0，所有副本同状态同动作）: 最大 {d_01.max():.4f} m", flush=True)
+        print(f"[fidelity] env0 骨盆高度 A 末帧 {A[-1,0,2]:.3f}  B 末帧 {B[-1,0,2]:.3f}", flush=True)
+        env.close()
+        return
+
     log, tok, t0 = [], None, time.time()
     for t in range(args_cli.mppi_steps):
         obs = world.prop()                       # real_step 结束时已经 observe 过
