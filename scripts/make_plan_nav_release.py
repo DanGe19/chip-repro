@@ -31,6 +31,7 @@ parser.add_argument("--chip_repro", type=str, default="/data/chip-repro", help="
 MPPI_BLOCK = '''
     # ====================== MPPI over the released prior (chip-repro) ======================
     import importlib.util, json, sys, time
+    import torch
     import numpy as np
 
     def _load(path, name):
