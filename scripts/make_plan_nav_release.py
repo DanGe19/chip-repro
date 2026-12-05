@@ -25,6 +25,9 @@ parser.add_argument("--mppi_lam", type=float, default=0.5)
 parser.add_argument("--mppi_topk", type=int, default=32)
 parser.add_argument("--mppi_prior_weight", type=float, default=0.05)
 parser.add_argument("--mppi_out", type=str, default="/data/inspect/nav_release")
+parser.add_argument("--mppi_episodes", type=int, default=1, help="评测局数；每局 env.reset() 抽新的起点/目标（种子 = mppi_seed + 局号）")
+parser.add_argument("--mppi_seed", type=int, default=0)
+parser.add_argument("--mppi_tag", type=str, default="", help="输出文件名后缀")
 parser.add_argument("--chip_repro", type=str, default="/data/chip-repro", help="我们的仓库路径（加载 mppi.py / release_world.py）")
 '''
 
@@ -94,10 +97,11 @@ MPPI_BLOCK = '''
     world.take_snapshot()
 
     if args_cli.mppi_mode == "fidelity":
-        # 从同一快照出发：A) 按先验采 30 个 token（固定种子）跑 30 步并记录 env0/env1 骨盆；B) 恢复快照，同样的 token 再跑一遍；比较。
+        # 从同一快照出发：A) 恢复后按先验采 30 个 token 跑 30 步；B) 恢复后同样 token 再跑；比较 env0，以及同一轮内 env0 vs env1。
         g = torch.Generator(device="cpu").manual_seed(0)
         toks = []
         def run_once(record_toks):
+            world.reset_to_snapshot(uenv.num_envs)
             traj = []
             for i in range(30):
                 obs = world.prop()
@@ -107,49 +111,62 @@ MPPI_BLOCK = '''
                     toks.append(tk.clone())
                 else:
                     tk = toks[i]
-                a = decode(obs, tk)
-                world.step(a)
+                world.step(decode(obs, tk))
                 traj.append(uenv.robot.data.root_pos_w[:2, :3].clone())
-            return torch.stack(traj)                     # (30, 2, 3)
-        A = run_once(True)
-        world.reset_to_snapshot(uenv.num_envs)
-        B = run_once(False)
-        world.reset_to_snapshot(uenv.num_envs)
-        C = run_once(False)
-        d_ab = (A - B).norm(dim=-1); d_bc = (B - C).norm(dim=-1); d_01 = (A[:, 0] - A[:, 1]).norm(dim=-1)
-        print(f"[fidelity] A vs B（恢复一次后重放）env0 偏差: 最大 {d_ab[:,0].max():.4f} m, 末帧 {d_ab[-1,0]:.4f} m", flush=True)
-        print(f"[fidelity] B vs C（再恢复一次）env0 偏差: 最大 {d_bc[:,0].max():.4f} m", flush=True)
-        print(f"[fidelity] 同一轮里 env0 vs env1（应为 0，所有副本同状态同动作）: 最大 {d_01.max():.4f} m", flush=True)
-        print(f"[fidelity] env0 骨盆高度 A 末帧 {A[-1,0,2]:.3f}  B 末帧 {B[-1,0,2]:.3f}", flush=True)
+            return torch.stack(traj)
+        A = run_once(True); B = run_once(False)
+        d_ab = (A - B).norm(dim=-1); d_01 = (A[:, 0] - A[:, 1]).norm(dim=-1)
+        print(f"[fidelity] 恢复后重放 env0 偏差: 最大 {d_ab[:,0].max():.4f} m | 同轮 env0 vs env1: 最大 {d_01.max():.4f} m | 高度 {A[-1,0,2]:.3f}", flush=True)
         env.close()
         return
 
-    log, tok, t0 = [], None, time.time()
-    for t in range(args_cli.mppi_steps):
-        obs = world.prop()                       # real_step 结束时已经 observe 过
-        if args_cli.mppi_mode == "mppi":
-            if t % cfg.token_repeat == 0:
-                res = planner.plan(world); tok = res.token
-                info = {"best": res.best_cost, "ess": res.ess}
-                world.reset_to_snapshot(uenv.num_envs)   # 想象结束后副本停在想象终点：解码真实动作前必须先回到真实状态
-            action = decode({k: v[:1] for k, v in world.prop().items()}, tok[None])[0]
-        elif args_cli.mppi_mode == "prior":
-            if t % cfg.token_repeat == 0:
-                tok = torch.distributions.Categorical(logits=prior_logits({k: v[:1] for k, v in obs.items()})).sample()[0]
-            info = {}
-            action = decode({k: v[:1] for k, v in obs.items()}, tok[None])[0]
-        else:
-            action = policy_action({k: v[:1] for k, v in obs.items()})[0]; info = {}
-        r = world.real_step(action)
-        log.append({"t": t * world.dt, **r, **info})
-        if t % 25 == 0:
-            print(f"[mppi] t={t * world.dt:5.2f}s dist {r['dist']:.2f} h {r['height']:.2f} {info}  ({time.time() - t0:.0f}s)", flush=True)
-        if r["fallen"] or r["dist"] < 0.3:
-            print(f"[mppi] 结束于 {t * world.dt:.2f}s：{'摔倒' if r['fallen'] else '到达'}", flush=True); break
+    results = []
+    for ep in range(args_cli.mppi_episodes):
+        torch.manual_seed(args_cli.mppi_seed + ep); np.random.seed(args_cli.mppi_seed + ep)
+        if ep > 0:
+            env.reset()
+            planner.reset()
+            world._last_obs = None; world._dirty = True
+            world.observe(); world.take_snapshot()
+        log, tok, t0, info = [], None, time.time(), {}
+        outcome = "timeout"
+        for t in range(args_cli.mppi_steps):
+            obs = world.prop()
+            if args_cli.mppi_mode == "mppi":
+                if t % cfg.token_repeat == 0:
+                    res = planner.plan(world); tok = res.token
+                    info = {"best": round(res.best_cost, 3), "ess": round(res.ess, 1)}
+                    world.reset_to_snapshot(uenv.num_envs)   # 想象结束后副本停在想象终点：解码真实动作前必须先回到真实状态
+                action = decode({k: v[:1] for k, v in world.prop().items()}, tok[None])[0]
+            elif args_cli.mppi_mode == "prior":
+                if t % cfg.token_repeat == 0:
+                    tok = torch.distributions.Categorical(logits=prior_logits({k: v[:1] for k, v in obs.items()})).sample()[0]
+                action = decode({k: v[:1] for k, v in obs.items()}, tok[None])[0]
+            else:
+                action = policy_action({k: v[:1] for k, v in obs.items()})[0]
+            r = world.real_step(action)
+            log.append({"t": t * world.dt, **r, **info})
+            if t % 25 == 0:
+                print(f"[mppi] ep{ep} t={t * world.dt:5.2f}s dist {r['dist']:.2f} h {r['height']:.2f} {info}  ({time.time() - t0:.0f}s)", flush=True)
+            if r["fallen"]:
+                outcome = "fell"; break
+            if r["dist"] < 0.3:
+                outcome = "success"; break
+        results.append({"episode": ep, "outcome": outcome, "time_s": log[-1]["t"], "start_dist": log[0]["dist"], "final_dist": log[-1]["dist"],
+                        "wall_s": round(time.time() - t0, 1), "log": log})
+        print(f"[mppi] ep{ep} 结果: {outcome} 用时 {log[-1]['t']:.2f}s 起点距 {log[0]['dist']:.2f} m 终点距 {log[-1]['dist']:.2f} m（墙钟 {time.time() - t0:.0f}s）", flush=True)
+
+    n = len(results); succ = [r for r in results if r["outcome"] == "success"]
+    summary = {"mode": args_cli.mppi_mode, "episodes": n, "success": len(succ), "fell": sum(r["outcome"] == "fell" for r in results),
+               "timeout": sum(r["outcome"] == "timeout" for r in results),
+               "mean_time_success_s": (sum(r["time_s"] for r in succ) / len(succ)) if succ else None,
+               "mean_start_dist": sum(r["start_dist"] for r in results) / n}
+    print(f"[mppi] 汇总 {args_cli.mppi_mode}: 成功 {len(succ)}/{n}，摔倒 {summary['fell']}，超时 {summary['timeout']}，"
+          f"成功局平均用时 {summary['mean_time_success_s'] if succ else float('nan'):.2f}s，平均起点距 {summary['mean_start_dist']:.2f} m", flush=True)
     out = Path(args_cli.mppi_out); out.mkdir(parents=True, exist_ok=True)
-    name = f"{args_cli.mppi_mode}_S{uenv.num_envs}_H{args_cli.mppi_horizon}"
-    (out / f"{name}.json").write_text(json.dumps({"args": vars(args_cli), "log": log}, default=str))
-    print(f"[mppi] 完成 {len(log)} 步 → {out / name}.json", flush=True)
+    name = f"{args_cli.mppi_mode}_S{uenv.num_envs}_H{args_cli.mppi_horizon}_R{args_cli.mppi_repeat}_N{n}{args_cli.mppi_tag}"
+    (out / f"{name}.json").write_text(json.dumps({"args": vars(args_cli), "summary": summary, "episodes": results}, default=str))
+    print(f"[mppi] → {out / name}.json", flush=True)
     env.close()
     return
     # =======================================================================================
