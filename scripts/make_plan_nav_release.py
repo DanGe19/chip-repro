@@ -71,8 +71,9 @@ MPPI_BLOCK = '''
 
     @torch.no_grad()
     def policy_action(obs_dict):
-        # 他们的高层策略：encoder(obs) → z 的分布 → 解码；用 player 的推理路径最稳妥
-        return player.get_action(obs_dict, is_deterministic=True)
+        # 他们的高层策略：返回 {"A_Z": 先验/编码器选的 z, "A_LLC": 解码后的关节目标}；环境吃 A_LLC（见 z_action_wrapper.py）
+        a = player.get_action(obs_dict, is_deterministic=True)
+        return a["A_LLC"] if isinstance(a, dict) else a
 
     world = world_mod.ReleaseNavWorld(uenv)
     cfg = mppi_mod.MPPIConfig(horizon=args_cli.mppi_horizon, num_samples=uenv.num_envs, iters=args_cli.mppi_iters,
