@@ -61,7 +61,15 @@ MPPI_BLOCK = '''
     def prior_logits(obs_dict):
         # TODO 核对：prior(obs_dict) 返回的分布对象的 logits 属性名；CFG 版用 pi_net.wrapped_prior
         dist = pi_net.prior(obs_dict)
-        return dist.logits if hasattr(dist, "logits") else dist
+        for path in ("logits", "distribution.logits"):
+            o = dist
+            for part in path.split("."):
+                o = getattr(o, part, None)
+                if o is None:
+                    break
+            if torch.is_tensor(o):
+                return o
+        raise TypeError(f"先验返回 {type(dist).__name__}，找不到 logits；属性: {[a for a in dir(dist) if not a.startswith('_')]}")
 
     @torch.no_grad()
     def decode(obs_dict, tok):
