@@ -46,6 +46,15 @@ def collect_env_tensors(root: Any, num_envs: int, max_depth: int = 4, seen: set 
             if isinstance(v, torch.Tensor):
                 if v.is_sparse or v.dim() < 1:
                     continue
+                # 索引常量（arange(N)、*_INDICES、env_ids）不是状态，广播会把它们毁掉
+                if isinstance(k, str) and ("INDICES" in k.upper() or k.endswith("env_ids") or k.endswith("_max_len")):
+                    continue
+                if v.dim() == 1 and v.shape[0] == num_envs and not v.is_floating_point() and v.dtype != torch.bool:
+                    try:
+                        if bool((v == torch.arange(num_envs, device=v.device)).all()):
+                            continue
+                    except Exception:  # noqa: BLE001
+                        pass
                 if v.shape[0] == num_envs:
                     found.append((obj, k, v, 0))
                 elif v.dim() >= 2 and v.shape[1] == num_envs and num_envs > 8:   # 避免把 (K, 29) 之类误认
