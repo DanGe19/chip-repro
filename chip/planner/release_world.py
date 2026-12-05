@@ -73,6 +73,10 @@ class NavCost:
     terminal_scale: float = 10.0
     fall_height: float = 0.45
     fall_tilt_deg: float = 60.0
+    # 软稳定项（每步）：失稳苗头在想象里就扣分，而不是等摔倒才扣 done_cost
+    height_weight: float = 5.0        # |h − nominal_height|（米）
+    nominal_height: float = 0.78
+    tilt_weight: float = 2.0          # 躯干倾角 / 30°
 
 
 class ReleaseNavWorld:
@@ -145,13 +149,14 @@ class ReleaseNavWorld:
         """骨盆位置，减去各自环境原点（规划时建议 env_spacing=0，这样原点全为 0）。"""
         return (self.env.robot.data.root_pos_w - self.env.scene.env_origins)[:, :2]
 
+    def _tilt_deg(self) -> torch.Tensor:
+        w, x, y, z = self.env.robot.data.root_quat_w.unbind(-1)
+        up_z = 1 - 2 * (x * x + y * y)
+        return torch.rad2deg(torch.acos(up_z.clamp(-1, 1)))
+
     def _fallen(self) -> torch.Tensor:
         d = self.env.robot.data
-        q = d.root_quat_w
-        w, x, y, z = q.unbind(-1)
-        up_z = 1 - 2 * (x * x + y * y)
-        tilt = torch.rad2deg(torch.acos(up_z.clamp(-1, 1)))
-        return (d.root_pos_w[:, 2] < self.cost.fall_height) | (tilt > self.cost.fall_tilt_deg)
+        return (d.root_pos_w[:, 2] < self.cost.fall_height) | (self._tilt_deg() > self.cost.fall_tilt_deg)
 
     def _stage_cost(self) -> torch.Tensor:
         c = self.cost
@@ -161,7 +166,9 @@ class ReleaseNavWorld:
         w, x, y, z = q.unbind(-1)
         heading = torch.atan2(2 * (x * y + w * z), 1 - 2 * (y * y + z * z))
         head_err = 1 - torch.cos(torch.atan2(delta[:, 1], delta[:, 0]) - heading)
-        return c.goal_weight * dist + c.heading_weight * head_err * (dist > 0.5).float()
+        h = self.env.robot.data.root_pos_w[:, 2]
+        stab = c.height_weight * (h - c.nominal_height).abs() + c.tilt_weight * (self._tilt_deg() / 30.0)
+        return c.goal_weight * dist + c.heading_weight * head_err * (dist > 0.5).float() + stab
 
     # ---------------------------------------------------------- 快照 / 恢复
     def take_snapshot(self) -> None:

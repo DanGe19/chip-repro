@@ -131,6 +131,7 @@ MPPI_BLOCK = '''
             if t % cfg.token_repeat == 0:
                 res = planner.plan(world); tok = res.token
                 info = {"best": res.best_cost, "ess": res.ess}
+                world.reset_to_snapshot(uenv.num_envs)   # 想象结束后副本停在想象终点：解码真实动作前必须先回到真实状态
             action = decode({k: v[:1] for k, v in world.prop().items()}, tok[None])[0]
         elif args_cli.mppi_mode == "prior":
             if t % cfg.token_repeat == 0:
