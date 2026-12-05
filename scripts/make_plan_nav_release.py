@@ -90,15 +90,16 @@ MPPI_BLOCK = '''
     planner = mppi_mod.TokenMPPI(cfg, prior_logits, decode, K, device=dev)
 
     env.reset()
+    world.observe()
     world.take_snapshot()
     log, tok, t0 = [], None, time.time()
     for t in range(args_cli.mppi_steps):
-        obs = world.observe()
+        obs = world.prop()                       # real_step 结束时已经 observe 过
         if args_cli.mppi_mode == "mppi":
             if t % cfg.token_repeat == 0:
                 res = planner.plan(world); tok = res.token
                 info = {"best": res.best_cost, "ess": res.ess}
-            action = decode({k: v[:1] for k, v in world.observe().items()}, tok[None])[0]
+            action = decode({k: v[:1] for k, v in world.prop().items()}, tok[None])[0]
         elif args_cli.mppi_mode == "prior":
             if t % cfg.token_repeat == 0:
                 tok = torch.distributions.Categorical(logits=prior_logits({k: v[:1] for k, v in obs.items()})).sample()[0]

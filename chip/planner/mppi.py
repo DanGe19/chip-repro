@@ -44,6 +44,7 @@ class MPPIConfig:
     token_repeat: int = 1        # 每个 token 连续执行几步（降低规划维度）
     top_k: Optional[int] = None  # 只在先验 top-k 的 token 里采（None = 全部 K）
     done_cost: float = 10.0      # 副本中途 done（摔倒）后每步追加的代价
+    normalize_costs: bool = True # 权重用 (J - min) / std(J) 再除以 λ：λ 不再依赖代价的绝对尺度，ESS 更可控
     seed: Optional[int] = None
 
 
@@ -126,7 +127,10 @@ class TokenMPPI:
         last = None
         for _ in range(self.cfg.iters):
             cost, tokens, _ = self.rollout_round(world)
-            w = torch.softmax(-(cost - cost.min()) / self.cfg.lam, dim=0)      # (S,)
+            c = cost - cost.min()
+            if self.cfg.normalize_costs:
+                c = c / cost.std().clamp(min=1e-6)
+            w = torch.softmax(-c / self.cfg.lam, dim=0)                          # (S,)
             # 加权 token 直方图 → 每步分布
             onehot = F.one_hot(tokens, self.K).float()                          # (S, T, K)
             q = (w[:, None, None] * onehot).sum(0)                              # (T, K)

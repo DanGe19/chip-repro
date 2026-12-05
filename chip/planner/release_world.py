@@ -77,20 +77,34 @@ class ReleaseNavWorld:
             print(f"[ReleaseNavWorld] 登记 {len(self._tensors)} 个按环境索引的张量，例如：", names[:12], flush=True)
         self._snap = None
         self._last_obs = None
+        self._dirty = True            # 自上次 observe() 以来物理是否前进过（防止同一状态被推进历史缓冲两次）
 
     # ---------------------------------------------------------- 观测 / 目标
     def observe(self) -> dict:
-        self._last_obs = self.env._get_observations()
+        """取观测。他们的 _get_observations() 会把当前状态推进历史缓冲，所以每个物理状态只能调用一次。"""
+        if self._dirty or self._last_obs is None:
+            self._last_obs = self.env._get_observations()
+            self._dirty = False
         return self._last_obs
 
     def goal_xy_w(self) -> torch.Tensor:
-        """目标点世界坐标 (S, 2)。TODO: 核对 SceneNavigation 任务里目标张量的名字（如 task.target_pos_w）。"""
+        """目标点世界坐标 (S, 2)。SceneNavigation 任务里目标张量的名字按候选列表找，第一次调用时打印诊断。"""
         task = self.env.task_manager.tasks[0]
-        for name in ("target_pos_w", "goal_pos_w", "target_position_w", "target_pos"):
-            if hasattr(task, name):
-                t = getattr(task, name)
-                return t[:, :2]
-        raise AttributeError("找不到任务目标张量，打印 vars(task).keys() 看一下")
+        if not hasattr(self, "_goal_attr"):
+            cands = [k for k, v in vars(task).items() if torch.is_tensor(v) and v.dim() == 2 and v.shape[0] == self.S and v.shape[1] in (2, 3)]
+            pick = None
+            for name in ("target_pos_w", "goal_pos_w", "target_position_w", "target_position", "target_pos", "goal_pos"):
+                if name in cands:
+                    pick = name; break
+            if pick is None:
+                raise AttributeError(f"找不到任务目标张量；候选 (S,2/3) 张量有: {cands}")
+            self._goal_attr = pick
+            g = getattr(task, pick)[0, :2]
+            print(f"[ReleaseNavWorld] 目标属性 = {pick}（候选 {cands}）| goal_xy {g.tolist()} | pelvis_xy {self._pelvis_xy()[0].tolist()} | env_origin {self.env.scene.env_origins[0, :2].tolist()}", flush=True)
+            obs = self.env._get_observations()
+            if "target_location" in obs:
+                print(f"[ReleaseNavWorld] obs.target_location[0] = {obs['target_location'][0].flatten()[:6].tolist()}", flush=True)
+        return getattr(task, self._goal_attr)[:, :2]
 
     # ---------------------------------------------------------- 物理推进（绕开 DirectRLEnv.step 的重置逻辑）
     def _physics_step(self, actions: torch.Tensor) -> None:
@@ -102,6 +116,7 @@ class ReleaseNavWorld:
             env.sim.step(render=False)
             env.scene.update(dt=env.physics_dt)
         env._post_physics_step()            # 他们在这里更新 task_manager / state_estimator
+        self._dirty = True
 
     def _pelvis_xy(self):
         return self.env.robot.data.root_pos_w[:, :2]
@@ -132,6 +147,8 @@ class ReleaseNavWorld:
             "root_link_pose": d.root_link_state_w[0, :7].clone(),
             "root_com_vel": d.root_com_state_w[0, 7:].clone(),
             "jpos": d.joint_pos[0].clone(), "jvel": d.joint_vel[0].clone(),
+            # 快照时的观测（已含最新历史）：恢复后直接复用，不再调用 _get_observations
+            "obs": ({k: v[0:1].expand(self.S, *v.shape[1:]).clone() for k, v in self._last_obs.items()} if (self._last_obs is not None and not self._dirty) else None),
         }
 
     def reset_to_snapshot(self, S: int) -> None:
@@ -146,6 +163,8 @@ class ReleaseNavWorld:
         env.robot.write_joint_state_to_sim(s["jpos"][None].repeat(S, 1), s["jvel"][None].repeat(S, 1), None, None)
         env.scene.write_data_to_sim()
         env.scene.update(dt=0.0)
+        self._last_obs = {k: v.clone() for k, v in s["obs"].items()} if s.get("obs") is not None else None
+        self._dirty = self._last_obs is None
 
     # ---------------------------------------------------------- World 协议
     def prop_hist(self):
@@ -169,6 +188,7 @@ class ReleaseNavWorld:
         if self._snap is not None:
             self.reset_to_snapshot(self.S)
         self._physics_step(action)
+        self.observe()                      # 先把新状态推进历史缓冲，再存快照
         self.take_snapshot()
         dist = float((self.goal_xy_w()[0] - self._pelvis_xy()[0]).norm())
         return {"dist": dist, "fallen": bool(self._fallen()[0]), "height": float(self.env.robot.data.root_pos_w[0, 2])}
