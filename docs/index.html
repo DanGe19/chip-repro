@@ -133,7 +133,11 @@
     token is executed, and the horizon rolls forward. The planner itself is validated on a 2-D toy world (reaches a goal around obstacles where prior-only sampling collides;
     <code>tests/test_mppi.py</code>), and the Isaac Lab snapshot/restore loop now runs end-to-end (<code>scripts/plan_nav.py</code>). First G1 runs move toward the goal
     (2.0 → 1.7 m in 1 s) but fall at ~1.4 s for the open-loop reason above; a navigation demo is gated on the Stage II fixes.</p>
-  <p class="note">Next: smooth expert → re-collect → Stage II v2 → navigation demo video.</p>
+  <p class="note"><b>Update 2026-12-04:</b> the CHIP authors released their code and the navigation / loco-manipulation checkpoints on Dec 2
+    (<a href="https://github.com/jiann-li/chip_release">jiann-li/chip_release</a>; Isaac Lab + RL-Games). The checkpoints contain the trained codebook, decoder and
+    context prior, and their actuator model (low-gain, over-damped PD with 0–4 step delay, BeyondMimic-style) is what keeps their experts smooth. Next step is to switch
+    the base to their release — our retargeted / screened TRUMANS clips fill in the training motions they have not released yet — and to run our token-space MPPI on
+    their prior, with their PPO navigation policy as the baseline. Notes: <code>docs/chip_release_notes.md</code>.</p>
 </main>
 
 <script>
