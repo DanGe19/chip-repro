@@ -84,6 +84,10 @@ class ReleaseNavWorld:
         self.device = env.device
         self.cost = cost or NavCost()
         self.dt = env.step_dt
+        sp = float(env.scene.env_origins.norm(dim=-1).max())
+        if sp > 1e-6:
+            print(f"[ReleaseNavWorld] 警告：环境原点不重合（最大 {sp:.2f} m）。规划时请加 hydra 覆盖 env.scene.env_spacing=0，"
+                  f"否则广播 env0 的世界坐标状态（目标点、路径）到其他副本会错位。", flush=True)
         self._tensors = collect_env_tensors(env, self.S)
         # robot 被 SKIP 了（物理句柄），但执行器的延迟缓冲必须快照：单独扫 env.robot.actuators
         try:
@@ -123,7 +127,7 @@ class ReleaseNavWorld:
             obs = self.env._get_observations()
             if "target_location" in obs:
                 print(f"[ReleaseNavWorld] obs.target_location[0] = {obs['target_location'][0].flatten()[:6].tolist()}", flush=True)
-        return getattr(task, self._goal_attr)[:, :2]
+        return (getattr(task, self._goal_attr)[:, :3] - self.env.scene.env_origins)[:, :2]
 
     # ---------------------------------------------------------- 物理推进（绕开 DirectRLEnv.step 的重置逻辑）
     def _physics_step(self, actions: torch.Tensor) -> None:
@@ -138,7 +142,8 @@ class ReleaseNavWorld:
         self._dirty = True
 
     def _pelvis_xy(self):
-        return self.env.robot.data.root_pos_w[:, :2]
+        """骨盆位置，减去各自环境原点（规划时建议 env_spacing=0，这样原点全为 0）。"""
+        return (self.env.robot.data.root_pos_w - self.env.scene.env_origins)[:, :2]
 
     def _fallen(self) -> torch.Tensor:
         d = self.env.robot.data
