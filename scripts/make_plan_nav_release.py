@@ -46,6 +46,10 @@ MPPI_BLOCK = '''
 
     player = runner.create_player()
     player.restore(resume_path)
+    player.has_batch_dimension = True        # 我们直接喂 (S, …) 的 obs，不让它再加一维
+    player.batch_size = env.unwrapped.num_envs
+    if getattr(player, "is_rnn", False):
+        player.init_rnn()
     net = player.model.a2c_network                    # vq_prior_upper_level_network_builder.Network
     pi_net = net.pi_net                               # HierarchicalNet: encoder / quantizer / decoder / prior
     uenv = env.unwrapped
