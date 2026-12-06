@@ -45,6 +45,7 @@ class MPPIConfig:
     top_k: Optional[int] = None  # 只在先验 top-k 的 token 里采（None = 全部 K）
     done_cost: float = 10.0      # 副本中途 done（摔倒）后每步追加的代价
     normalize_costs: bool = True # 权重用 (J - min) / std(J) 再除以 λ：λ 不再依赖代价的绝对尺度，ESS 更可控
+    elite_carry: int = 0         # 把上一次规划最好的 N 条 token 序列（平移一步）原样塞进本轮前 N 个副本：永远不会比上次更差
     seed: Optional[int] = None
 
 
@@ -72,6 +73,7 @@ class TokenMPPI:
         if cfg.seed is not None:
             self.gen.manual_seed(cfg.seed)
         self.q: Optional[torch.Tensor] = None     # (T, K) 上一次规划得到的每步分布（滚动时域时可平移复用）
+        self.elites: Optional[torch.Tensor] = None  # (N, T) 上一次最好的 N 条 token 序列，已平移一步
 
     # ------------------------------------------------------------------ 内部
     def _num_plan_steps(self) -> int:
@@ -107,6 +109,9 @@ class TokenMPPI:
             logits = self.prior_logits(world.prop_hist())               # (S, K)
             p = self._proposal(logits, t)
             tok = self._sample(p)
+            if self.elites is not None and t < self.elites.shape[1] - 1:
+                n = min(self.elites.shape[0], S)
+                tok[:n] = self.elites[:n, t]          # 精英副本：重放上次方案的后续（最后一步仍按先验采）
             tokens[:, t] = tok
             logp_sum += F.log_softmax(logits, -1).gather(1, tok[:, None]).squeeze(1) * alive
             for _ in range(R):
@@ -145,7 +150,11 @@ class TokenMPPI:
                          ess=float(1.0 / (w * w).sum()), traj_tokens=tokens)
         # 滚动时域：把分布向前平移一步，最后一步回到先验（None → 由 _proposal 处理）
         self.q = torch.cat([self.q[1:], torch.full((1, self.K), 1.0 / self.K, device=self.q.device)], 0) if T > 1 else None
+        if self.cfg.elite_carry > 0 and T > 1:
+            idx = cost.topk(min(self.cfg.elite_carry, cost.numel()), largest=False).indices
+            self.elites = torch.roll(tokens[idx], -1, dims=1)   # 平移一步；最后一列会被先验采样覆盖
         return res
 
     def reset(self):
         self.q = None
+        self.elites = None
