@@ -26,6 +26,8 @@ parser.add_argument("--mppi_topk", type=int, default=32)
 parser.add_argument("--mppi_progress", type=float, default=0.0)
 parser.add_argument("--mppi_stab_scale", type=float, default=1.0)
 parser.add_argument("--mppi_crouch", type=float, default=0.0)
+parser.add_argument("--mppi_goal_scale", type=float, default=1.0)
+parser.add_argument("--mppi_terminal_scale", type=float, default=10.0)
 parser.add_argument("--mppi_prior_weight", type=float, default=0.05)
 parser.add_argument("--mppi_out", type=str, default="/data/inspect/nav_release")
 parser.add_argument("--mppi_episodes", type=int, default=1, help="评测局数；每局 env.reset() 抽新的起点/目标（种子 = mppi_seed + 局号）")
@@ -90,6 +92,8 @@ MPPI_BLOCK = '''
         return a["A_LLC"] if isinstance(a, dict) else a
 
     nav_cost = world_mod.NavCost(progress_weight=args_cli.mppi_progress, crouch_height=args_cli.mppi_crouch,
+                                 goal_weight=args_cli.mppi_goal_scale, heading_weight=0.3 * args_cli.mppi_goal_scale,
+                                 terminal_scale=args_cli.mppi_terminal_scale,
                                  height_weight=5.0 * args_cli.mppi_stab_scale, tilt_weight=2.0 * args_cli.mppi_stab_scale)
     world = world_mod.ReleaseNavWorld(uenv, cost=nav_cost)
     cfg = mppi_mod.MPPIConfig(horizon=args_cli.mppi_horizon, num_samples=uenv.num_envs, iters=args_cli.mppi_iters,
@@ -125,6 +129,18 @@ MPPI_BLOCK = '''
         env.close()
         return
 
+    # 录像：复用他们的 StreamingRecordVideo 包装器（--video 时 run.py 已把它套在 env 外层）。
+    # 我们绕过了 gym 的 step，所以每个真实步之后手动抓一帧。128 份副本在真实步后状态完全相同，画面里只会看到一个机器人。
+    rec = None
+    if getattr(args_cli, "video", False):
+        e = env
+        while e is not None and not hasattr(e, "start_recording"):
+            e = getattr(e, "env", None)
+        rec = e
+        if rec is not None:
+            rec.episode_trigger = None   # 由我们按 episode 手动开关，避免 reset() 另起一个文件
+        print(f"[mppi] 录像包装器: {type(rec).__name__ if rec else '未找到'}", flush=True)
+
     results = []
     for ep in range(args_cli.mppi_episodes):
         torch.manual_seed(args_cli.mppi_seed + ep); np.random.seed(args_cli.mppi_seed + ep)
@@ -135,6 +151,9 @@ MPPI_BLOCK = '''
             world.observe(); world.take_snapshot()
         log, tok, t0, info = [], None, time.time(), {}
         outcome = "timeout"
+        if rec is not None:
+            rec.start_recording(f"{args_cli.mppi_mode}{args_cli.mppi_tag}-ep{ep}")
+            rec._capture_frame()
         for t in range(args_cli.mppi_steps):
             obs = world.prop()
             if args_cli.mppi_mode == "mppi":
@@ -150,6 +169,8 @@ MPPI_BLOCK = '''
             else:
                 action = policy_action({k: v[:1] for k, v in obs.items()})[0]
             r = world.real_step(action)
+            if rec is not None:
+                rec._capture_frame()
             log.append({"t": t * world.dt, **r, **info})
             if t % 25 == 0:
                 print(f"[mppi] ep{ep} t={t * world.dt:5.2f}s dist {r['dist']:.2f} h {r['height']:.2f} {info}  ({time.time() - t0:.0f}s)", flush=True)
@@ -157,6 +178,8 @@ MPPI_BLOCK = '''
                 outcome = "fell"; break
             if r["dist"] < 0.3:
                 outcome = "success"; break
+        if rec is not None:
+            rec.stop_recording()
         results.append({"episode": ep, "outcome": outcome, "time_s": log[-1]["t"], "start_dist": log[0]["dist"], "final_dist": log[-1]["dist"],
                         "wall_s": round(time.time() - t0, 1), "log": log})
         print(f"[mppi] ep{ep} 结果: {outcome} 用时 {log[-1]['t']:.2f}s 起点距 {log[0]['dist']:.2f} m 终点距 {log[-1]['dist']:.2f} m（墙钟 {time.time() - t0:.0f}s）", flush=True)
