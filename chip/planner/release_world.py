@@ -82,6 +82,11 @@ class NavCost:
     # 兜底硬项：骨盆低于 crouch_height 直接重罚（半蹲着挪的局面）
     crouch_height: float = 0.0
     crouch_penalty: float = 20.0
+    # 最后半米：进入成功圈（dist < reach_radius）每步给负代价，鼓励"真正进圈并待住"，而不是在圈外徘徊
+    reach_bonus: float = 0.0
+    reach_radius: float = 0.3
+    # 距离项的幂：2 时离目标越近梯度越小→不行；用 0.5 时近处梯度反而更大（sqrt），推最后一段
+    dist_power: float = 1.0
 
 
 class ReleaseNavWorld:
@@ -175,7 +180,10 @@ class ReleaseNavWorld:
         stab = c.height_weight * (h - c.nominal_height).abs() + c.tilt_weight * (self._tilt_deg() / 30.0)
         if c.crouch_height > 0:
             stab = stab + c.crouch_penalty * (h < c.crouch_height).float()
-        cost = c.goal_weight * dist + c.heading_weight * head_err * (dist > 0.5).float() + stab
+        dterm = dist if c.dist_power == 1.0 else dist.clamp_min(1e-3).pow(c.dist_power)
+        cost = c.goal_weight * dterm + c.heading_weight * head_err * (dist > 0.5).float() + stab
+        if c.reach_bonus > 0:
+            cost = cost - c.reach_bonus * (dist < c.reach_radius).float()
         if c.progress_weight > 0:
             # 速度在目标方向上的投影；离目标 < 0.3 m 已算成功，不再奖励冲刺
             v = self.env.robot.data.root_lin_vel_w[:, :2]

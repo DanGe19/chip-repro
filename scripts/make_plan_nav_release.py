@@ -28,6 +28,8 @@ parser.add_argument("--mppi_stab_scale", type=float, default=1.0)
 parser.add_argument("--mppi_crouch", type=float, default=0.0)
 parser.add_argument("--mppi_goal_scale", type=float, default=1.0)
 parser.add_argument("--mppi_elite", type=int, default=0)
+parser.add_argument("--mppi_reach_bonus", type=float, default=0.0)
+parser.add_argument("--mppi_dist_power", type=float, default=1.0)
 parser.add_argument("--mppi_terminal_scale", type=float, default=10.0)
 parser.add_argument("--mppi_prior_weight", type=float, default=0.05)
 parser.add_argument("--mppi_out", type=str, default="/data/inspect/nav_release")
@@ -95,6 +97,7 @@ MPPI_BLOCK = '''
     nav_cost = world_mod.NavCost(progress_weight=args_cli.mppi_progress, crouch_height=args_cli.mppi_crouch,
                                  goal_weight=args_cli.mppi_goal_scale, heading_weight=0.3 * args_cli.mppi_goal_scale,
                                  terminal_scale=args_cli.mppi_terminal_scale,
+                                 reach_bonus=args_cli.mppi_reach_bonus, dist_power=args_cli.mppi_dist_power,
                                  height_weight=5.0 * args_cli.mppi_stab_scale, tilt_weight=2.0 * args_cli.mppi_stab_scale)
     world = world_mod.ReleaseNavWorld(uenv, cost=nav_cost)
     cfg = mppi_mod.MPPIConfig(horizon=args_cli.mppi_horizon, num_samples=uenv.num_envs, iters=args_cli.mppi_iters,
