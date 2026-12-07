@@ -28,6 +28,8 @@ parser.add_argument("--mppi_stab_scale", type=float, default=1.0)
 parser.add_argument("--mppi_crouch", type=float, default=0.0)
 parser.add_argument("--mppi_goal_scale", type=float, default=1.0)
 parser.add_argument("--mppi_elite", type=int, default=0)
+parser.add_argument("--mppi_start_temp", type=float, default=1.0)
+parser.add_argument("--mppi_start_plans", type=int, default=0)
 parser.add_argument("--mppi_reach_bonus", type=float, default=0.0)
 parser.add_argument("--mppi_dist_power", type=float, default=1.0)
 parser.add_argument("--mppi_terminal_scale", type=float, default=10.0)
@@ -102,7 +104,8 @@ MPPI_BLOCK = '''
     world = world_mod.ReleaseNavWorld(uenv, cost=nav_cost)
     cfg = mppi_mod.MPPIConfig(horizon=args_cli.mppi_horizon, num_samples=uenv.num_envs, iters=args_cli.mppi_iters,
                               lam=args_cli.mppi_lam, prior_weight=args_cli.mppi_prior_weight, top_k=args_cli.mppi_topk,
-                              token_repeat=args_cli.mppi_repeat, seed=0, elite_carry=args_cli.mppi_elite)
+                              token_repeat=args_cli.mppi_repeat, seed=0, elite_carry=args_cli.mppi_elite,
+                              start_temperature=args_cli.mppi_start_temp, start_plans=args_cli.mppi_start_plans)
     planner = mppi_mod.TokenMPPI(cfg, prior_logits, decode, K, device=dev)
 
     env.reset()

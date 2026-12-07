@@ -45,6 +45,8 @@ class MPPIConfig:
     top_k: Optional[int] = None  # 只在先验 top-k 的 token 里采（None = 全部 K）
     done_cost: float = 10.0      # 副本中途 done（摔倒）后每步追加的代价
     normalize_costs: bool = True # 权重用 (J - min) / std(J) 再除以 λ：λ 不再依赖代价的绝对尺度，ESS 更可控
+    start_temperature: float = 1.0  # 起步阶段（reset 后前 start_plans 次规划）用的先验温度：>1 让候选更分散，帮助迈出第一步
+    start_plans: int = 0
     elite_carry: int = 0         # 把上一次规划最好的 N 条 token 序列（平移一步）原样塞进本轮前 N 个副本：永远不会比上次更差
     seed: Optional[int] = None
 
@@ -74,6 +76,7 @@ class TokenMPPI:
             self.gen.manual_seed(cfg.seed)
         self.q: Optional[torch.Tensor] = None     # (T, K) 上一次规划得到的每步分布（滚动时域时可平移复用）
         self.elites: Optional[torch.Tensor] = None  # (N, T) 上一次最好的 N 条 token 序列，已平移一步
+        self.n_plans = 0
 
     # ------------------------------------------------------------------ 内部
     def _num_plan_steps(self) -> int:
@@ -81,7 +84,8 @@ class TokenMPPI:
 
     def _proposal(self, logits: torch.Tensor, t: int) -> torch.Tensor:
         """返回采样分布 (S, K)。"""
-        p = (logits / max(self.cfg.prior_temperature, 1e-6)).softmax(-1)
+        temp = self.cfg.start_temperature if self.n_plans < self.cfg.start_plans else self.cfg.prior_temperature
+        p = (logits / max(temp, 1e-6)).softmax(-1)
         if self.cfg.top_k is not None and self.cfg.top_k < self.K:
             thr = p.topk(self.cfg.top_k, dim=-1).values[:, -1:]
             p = torch.where(p >= thr, p, torch.zeros_like(p))
@@ -150,6 +154,7 @@ class TokenMPPI:
                          ess=float(1.0 / (w * w).sum()), traj_tokens=tokens)
         # 滚动时域：把分布向前平移一步，最后一步回到先验（None → 由 _proposal 处理）
         self.q = torch.cat([self.q[1:], torch.full((1, self.K), 1.0 / self.K, device=self.q.device)], 0) if T > 1 else None
+        self.n_plans += 1
         if self.cfg.elite_carry > 0 and T > 1:
             idx = cost.topk(min(self.cfg.elite_carry, cost.numel()), largest=False).indices
             self.elites = torch.roll(tokens[idx], -1, dims=1)   # 平移一步；最后一列会被先验采样覆盖
@@ -158,3 +163,4 @@ class TokenMPPI:
     def reset(self):
         self.q = None
         self.elites = None
+        self.n_plans = 0
