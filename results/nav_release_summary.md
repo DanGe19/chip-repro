@@ -20,3 +20,15 @@ Raw per-episode JSONs: `/data/inspect/nav_release/*_N10*.json` on the chip-data 
 Discarded: a first ablation round that used λ = 0.5 by mistake.
 
 Reading: elite carry-over makes reached episodes ~2× faster; the in-radius bonus removes stalls just outside the goal; a second refinement round removes most falls; too many elites (8) re-inject "stand still" plans and cause start-up stalls. The combined setting reaches 8/10 with zero falls; its two failures are start-up stalls (never left the start). 10 episodes per cell is noisy — the 8/10 row needs more seeds before it is quoted.
+
+## Seed check (started 6 Dec evening)
+
+Same configs, new goal sets. Success / falls / timeouts per 10 episodes.
+
+| config | seed 100 | seed 200 | seed 300 | mean |
+|---|---|---|---|---|
+| PPO policy | 10 / 0 / 0 | running | running | |
+| MPPI baseline | 5 / 2 / 3 | running | running | |
+| **combo** (elite 2 + in-radius bonus + 2 rounds) | 8 / 0 / 2 | **5 / 2 / 3** | running | 6.5/10 so far |
+
+The 8/10 on seed 100 was partly luck: on seed 200 the same setting gets 5/10 (one fall 0.35 m from the goal, one fall at 1.3 s, three stalls). The number to quote will be the three-seed mean.
