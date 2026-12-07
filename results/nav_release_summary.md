@@ -15,7 +15,8 @@ Raw per-episode JSONs: `/data/inspect/nav_release/*_N10*.json` on the chip-data 
 | elite8_it2 | + elite 8 + 2 refinement rounds | 6/10 | 1 | 3 | 4.97 s | ~15 min |
 | **elite2_reach** | **+ elite 2 + in-radius bonus 2.0** | **7/10** | 1 | 2 | 4.68 s | ~5 min |
 | elite1_reach | + elite 1 + in-radius bonus 2.0 | 4/10 | 2 | 4 | 4.40 s | ~5 min |
+| **combo** | **+ elite 2 + in-radius bonus + 2 refinement rounds** | **8/10** | **0** | 2 | 4.30 s | ~15 min |
 
-Not run (budget): elite 2 + in-radius bonus + 2 rounds. Discarded: a first ablation round that used λ = 0.5 by mistake.
+Discarded: a first ablation round that used λ = 0.5 by mistake.
 
-Reading: elite carry-over makes reached episodes ~2× faster; the in-radius bonus removes stalls just outside the goal; a second refinement round removes most falls; too many elites (8) re-inject "stand still" plans and cause start-up stalls. 10 episodes per cell is noisy — the 7/10 row needs more seeds before it is quoted.
+Reading: elite carry-over makes reached episodes ~2× faster; the in-radius bonus removes stalls just outside the goal; a second refinement round removes most falls; too many elites (8) re-inject "stand still" plans and cause start-up stalls. The combined setting reaches 8/10 with zero falls; its two failures are start-up stalls (never left the start). 10 episodes per cell is noisy — the 8/10 row needs more seeds before it is quoted.
