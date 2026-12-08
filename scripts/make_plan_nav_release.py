@@ -28,6 +28,7 @@ parser.add_argument("--mppi_stab_scale", type=float, default=1.0)
 parser.add_argument("--mppi_crouch", type=float, default=0.0)
 parser.add_argument("--mppi_goal_scale", type=float, default=1.0)
 parser.add_argument("--mppi_elite", type=int, default=0)
+parser.add_argument("--mppi_record", action="store_true", help="每个真实步记录 env0 的根位姿和关节角，存成 npz（离线用 MuJoCo 渲染）")
 parser.add_argument("--mppi_start_temp", type=float, default=1.0)
 parser.add_argument("--mppi_start_plans", type=int, default=0)
 parser.add_argument("--mppi_reach_bonus", type=float, default=0.0)
@@ -158,6 +159,7 @@ MPPI_BLOCK = '''
             world.observe(); world.take_snapshot()
         log, tok, t0, info = [], None, time.time(), {}
         outcome = "timeout"
+        rec_rp, rec_rq, rec_dq = [], [], []
         if rec is not None:
             rec.start_recording(f"{args_cli.mppi_mode}{args_cli.mppi_tag}-ep{ep}")
             rec._capture_frame()
@@ -176,6 +178,11 @@ MPPI_BLOCK = '''
             else:
                 action = policy_action({k: v[:1] for k, v in obs.items()})[0]
             r = world.real_step(action)
+            if args_cli.mppi_record:
+                _d = uenv.robot.data
+                rec_rp.append((_d.root_pos_w[0] - uenv.scene.env_origins[0]).cpu().numpy())
+                rec_rq.append(_d.root_quat_w[0].cpu().numpy())          # wxyz
+                rec_dq.append(_d.joint_pos[0].cpu().numpy())
             if rec is not None:
                 rec._capture_frame()
             log.append({"t": t * world.dt, **r, **info})
@@ -187,6 +194,13 @@ MPPI_BLOCK = '''
                 outcome = "success"; break
         if rec is not None:
             rec.stop_recording()
+        if args_cli.mppi_record and rec_rp:
+            _out = Path(args_cli.mppi_out) / "records"; _out.mkdir(parents=True, exist_ok=True)
+            np.savez(_out / f"{args_cli.mppi_mode}{args_cli.mppi_tag}_s{args_cli.mppi_seed}_ep{ep}.npz",
+                     fps=1.0 / world.dt, root_pos=np.stack(rec_rp), root_quat_wxyz=np.stack(rec_rq), joint_pos=np.stack(rec_dq),
+                     joint_names=np.array(list(uenv.robot.data.joint_names)), goal_xy=world.goal_xy_w()[0].cpu().numpy(),
+                     outcome=outcome)
+            print(f"[mppi] 录制 {len(rec_rp)} 帧 → {_out}", flush=True)
         results.append({"episode": ep, "outcome": outcome, "time_s": log[-1]["t"], "start_dist": log[0]["dist"], "final_dist": log[-1]["dist"],
                         "wall_s": round(time.time() - t0, 1), "log": log})
         print(f"[mppi] ep{ep} 结果: {outcome} 用时 {log[-1]['t']:.2f}s 起点距 {log[0]['dist']:.2f} m 终点距 {log[-1]['dist']:.2f} m（墙钟 {time.time() - t0:.0f}s）", flush=True)
