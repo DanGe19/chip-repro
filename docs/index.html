@@ -36,7 +36,7 @@
   <p class="sub">
     Reproducing <a href="https://arxiv.org/abs/2609.06591">Unifying Physics-Based Humanoid Interaction with a Context-Conditioned Interaction Prior</a>
     (Li, Chen, Wong — SIGGRAPH Asia 2026) in IsaacLab, as a base for a sampling-based planner (MPPI/CEM) on top.
-    Code: <a href="https://github.com/DanGe19/chip-repro">github.com/DanGe19/chip-repro</a>. Last updated: <span id="date">2026-12-05</span>.
+    Code: <a href="https://github.com/DanGe19/chip-repro">github.com/DanGe19/chip-repro</a>. Last updated: <span id="date">2026-12-08</span>.
   </p>
 
   <h2>Data</h2>
@@ -188,10 +188,9 @@ const HOI = [
   // OMOMO 片段暂不展示：GMR 不考虑物体，接触重的动作有穿模，等换成物体感知的重定向再放。
 ];
 const NAV = [
-  {file:"nav/policy_rec_s100_ep0.mp4", cap:"<b>PPO policy</b> (trained), episode 0 — reaches the goal in 2.7 s"},
-  {file:"nav/policy_rec_s100_ep1.mp4", cap:"<b>PPO policy</b>, episode 1"},
-  {file:"nav/policy_rec_s100_ep2.mp4", cap:"<b>PPO policy</b>, episode 2"},
-  // 规划器（三合一配置）同几局录完后加在这里，并换成左右并排视频
+  {file:"nav/side_by_side_s100_ep0.mp4", cap:"<b>Same episode, PPO (left) vs. token MPPI (right)</b> — both reach the goal: PPO in 2.70 s, the planner in 2.38 s with no task training"},
+  {file:"nav/policy_rec_s100_ep1.mp4", cap:"<b>PPO policy</b>, episode 1 (planner version still recording)"},
+  {file:"nav/policy_rec_s100_ep2.mp4", cap:"<b>PPO policy</b>, episode 2 (planner version still recording)"},
 ];
 const POLICY = [
   {file:"stage1_walk_side_by_side.mp4", cap:"<b>Reference (left) vs. policy in physics (right)</b> — same clip, 4096 envs × 1500 iters"},
