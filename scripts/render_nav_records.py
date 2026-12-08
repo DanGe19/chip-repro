@@ -1,0 +1,96 @@
+"""把 plan_nav_mppi.py --mppi_record 存的 npz 用 MuJoCo 离屏渲染成视频（RunPod 上 Isaac 不能渲染）。
+
+用法：
+    python scripts/render_nav_records.py --records results/records --out site/videos/nav --xml <g1_mocap_29dof.xml>
+    # 同一局 PPO 和规划器并排：
+    python scripts/render_nav_records.py ... --pair policy_rec mppi_rec_combo
+每个 npz：fps, root_pos (T,3), root_quat_wxyz (T,4), joint_pos (T,29, Isaac 顺序), joint_names, goal_xy, outcome。
+关节按名字对到 MJCF 的关节；目标点画成地上的绿色圆盘，机器人走过的路线画成细线。
+"""
+from __future__ import annotations
+import argparse, os, re, subprocess
+from pathlib import Path
+import numpy as np
+os.environ.setdefault("MUJOCO_GL", "egl")
+import mujoco
+
+
+def load_model(xml: Path):
+    m = mujoco.MjModel.from_xml_path(str(xml))
+    names = [mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_JOINT, j) for j in range(m.njnt)]
+    return m, names
+
+
+def render_one(m, jnames, npz: Path, out_mp4: Path, label: str, w=640, h=480):
+    d = np.load(npz, allow_pickle=True)
+    fps = float(d["fps"]); rp = d["root_pos"]; rq = d["root_quat_wxyz"]; jp = d["joint_pos"]
+    src = [str(x) for x in d["joint_names"]]; goal = d["goal_xy"]; outcome = str(d["outcome"])
+    data = mujoco.MjData(m)
+    qadr = {n: m.jnt_qposadr[j] for j, n in enumerate(jnames) if n}
+    cols = [(i, qadr[n]) for i, n in enumerate(src) if n in qadr]
+    missing = [n for n in src if n not in qadr]
+    if missing:
+        print("  MJCF 里找不到的关节:", missing)
+    r = mujoco.Renderer(m, height=h, width=w)
+    cam = mujoco.MjvCamera(); cam.distance = 3.2; cam.elevation = -25; cam.azimuth = 135
+    path = []
+    tmp = out_mp4.with_suffix(".raw")
+    ff = subprocess.Popen(["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}",
+                           "-r", f"{fps:g}", "-i", "-", "-vf", f"drawtext=text='{label}  {outcome}':x=10:y=10:fontsize=20:fontcolor=white:box=1:boxcolor=black@0.5",
+                           "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "veryfast", str(out_mp4)], stdin=subprocess.PIPE)
+    for t in range(rp.shape[0]):
+        data.qpos[:3] = rp[t]; data.qpos[3:7] = rq[t]
+        for i, a in cols:
+            data.qpos[a] = jp[t, i]
+        mujoco.mj_forward(m, data)
+        path.append(rp[t, :2].copy())
+        mid = 0.5 * (rp[t, :2] + goal)
+        cam.lookat[:] = [mid[0], mid[1], 0.5]
+        r.update_scene(data, camera=cam)
+        sc = r.scene
+        def add(gtype, size, pos, rgba, mat=np.eye(3)):
+            if sc.ngeom >= sc.maxgeom: return
+            mujoco.mjv_initGeom(sc.geoms[sc.ngeom], gtype, np.asarray(size, float), np.asarray(pos, float), mat.flatten(), np.asarray(rgba, np.float32))
+            sc.ngeom += 1
+        add(mujoco.mjtGeom.mjGEOM_CYLINDER, [0.3, 0.003, 0], [goal[0], goal[1], 0.003], [0.1, 0.8, 0.2, 0.5])
+        for p in path[::5]:
+            add(mujoco.mjtGeom.mjGEOM_SPHERE, [0.02, 0, 0], [p[0], p[1], 0.02], [0.2, 0.4, 1.0, 0.8])
+        ff.stdin.write(r.render().tobytes())
+    ff.stdin.close(); ff.wait()
+    return out_mp4
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--records", type=Path, required=True)
+    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--xml", type=Path, required=True)
+    ap.add_argument("--pair", nargs=2, default=None, help="两个前缀（如 policy_rec mppi_rec_combo），同一局左右拼接")
+    a = ap.parse_args()
+    a.out.mkdir(parents=True, exist_ok=True)
+    m, jn = load_model(a.xml)
+    labels = {"policy_rec": "PPO (trained)", "mppi_rec_combo": "Token MPPI (no training)"}
+    done = {}
+    for npz in sorted(a.records.glob("*.npz")):
+        stem = npz.stem
+        pre = re.sub(r"_s\d+_ep\d+$", "", stem)
+        mp4 = a.out / f"{stem}.mp4"
+        if not mp4.exists():
+            render_one(m, jn, npz, mp4, labels.get(pre, pre))
+            print("渲染:", mp4)
+        done[stem] = mp4
+    if a.pair:
+        L, R = a.pair
+        for stem, mp4 in done.items():
+            if not stem.startswith(L + "_"): continue
+            other = done.get(R + stem[len(L):])
+            if other is None: continue
+            sbs = a.out / f"side_by_side{stem[len(L):]}.mp4"
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(mp4), "-i", str(other), "-filter_complex",
+                            "[0:v]tpad=stop_mode=clone:stop_duration=10[a];[1:v]tpad=stop_mode=clone:stop_duration=10[b];[a][b]hstack=inputs=2:shortest=0[v]",
+                            "-map", "[v]", "-t", "8.2", "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", str(sbs)], check=True)
+            print("并排:", sbs)
+
+
+if __name__ == "__main__":
+    main()

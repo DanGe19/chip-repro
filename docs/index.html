@@ -155,6 +155,9 @@
   </table>
   <p class="note">Reading the table: with zero task training the planner gets the robot to the goal in half the episodes, where sampling the prior alone never does; the trained PPO policy is still better (10/10) and twice as fast. Of the five failures, two are falls and three are timeouts within 0.4–1.6 m of the goal. Ablations (6 Dec, full table in <code>results/nav_release_summary.md</code>): elite carry-over makes reached episodes ~2× faster (3.1 s vs 5.6 s; PPO 2.7 s); an in-radius bonus removes the stalls just outside the 0.3 m goal radius; a second refinement round removes most falls at 3× compute; too many elites re-inject "stand still" plans and cause start-up stalls. Combining the three (elite 2 + in-radius bonus + 2 rounds) gives 8/10 on this goal set with zero falls and zero task training. <b>Seed check (6–8 Dec):</b> on new goal sets the trained PPO policy is not perfect either: 10/10, 8/10, 9/10 on seeds 100/200/300 (<b>27/30 = 90%</b>). On seed 200 the baseline planner gets 4/10 and the combined setting 5/10, so the 8/10 on seed 100 was partly luck; seed 300 is still incomplete. Raising the prior temperature during start-up to fix the remaining stalls did not help (4/10 on seed 200): it turned some stalls into falls. Full per-seed table in <code>results/nav_release_summary.md</code>. A note on method: a first round of ablations was run with a wrong temperature (λ = 0.5 instead of 1.0) and discarded; all numbers here use λ = 1.0, prior weight 0.01, seed 100.</p>
 <p class="note"><b>Closest related work</b> (found 5 Dec): <a href="https://arxiv.org/abs/2611.27338">Latent Jacobian Steer</a> (Nov 2026) steers a frozen BFM-Zero controller on the G1 with CEM in its continuous latent, simulator in the loop, no policy training — contact-rich tasks; <a href="https://arxiv.org/abs/2610.24675">FIBER</a> (Oct 2026) trains an offline flow planner in a frozen BFM latent; <a href="https://arxiv.org/abs/2312.02682">H-GAP</a> (2024) plans in a VQ token space with a learned dynamics model. Ours differs in using a discrete codebook with the context prior as the proposal distribution, the physics simulator as the model, and a like-for-like comparison with the RL high-level policy of the same system.</p>
+<h3>Videos</h3>
+<p>Replayed in MuJoCo from the states logged during evaluation (Isaac cannot render on our cloud machine). Green disc = goal (0.3 m success radius), blue dots = path walked. The scanned room is not drawn. Same start/goal pairs for both methods (seed 100, episodes 0–2).</p>
+<div class="grid" id="nav"></div>
 <p class="note">Caveats: short episodes (start distance 1.8–2.8 m) and one scene; the planner runs ~50× slower than real time at S = 128 (each control step
     simulates 128 × 30 steps and runs the prior 10 times), so this is an offline planner for now. Numbers will be extended to longer paths and more scenes.</p>
   <p class="note">Next: more episodes / scenes, obstacle-avoidance costs from the heightmap, and a video of planner vs. policy (rendered in MuJoCo from logged states).</p>
@@ -184,6 +187,12 @@ const TRUMANS = [
 const HOI = [
   // OMOMO 片段暂不展示：GMR 不考虑物体，接触重的动作有穿模，等换成物体感知的重定向再放。
 ];
+const NAV = [
+  {file:"nav/policy_rec_s100_ep0.mp4", cap:"<b>PPO policy</b> (trained), episode 0 — reaches the goal in 2.7 s"},
+  {file:"nav/policy_rec_s100_ep1.mp4", cap:"<b>PPO policy</b>, episode 1"},
+  {file:"nav/policy_rec_s100_ep2.mp4", cap:"<b>PPO policy</b>, episode 2"},
+  // 规划器（三合一配置）同几局录完后加在这里，并换成左右并排视频
+];
 const POLICY = [
   {file:"stage1_walk_side_by_side.mp4", cap:"<b>Reference (left) vs. policy in physics (right)</b> — same clip, 4096 envs × 1500 iters"},
 ];
@@ -192,7 +201,7 @@ function fill(id, items){
   if (!items.length) { g.innerHTML = '<p class="note">(coming soon)</p>'; return; }
   g.innerHTML = items.map(v => `<figure><video src="videos/${v.file}" controls muted loop playsinline preload="metadata"></video><figcaption>${v.cap}</figcaption></figure>`).join("");
 }
-fill("loco", LOCO); fill("hoi", HOI); fill("policy", POLICY); fill("trumans", TRUMANS);
+fill("nav", NAV); fill("loco", LOCO); fill("hoi", HOI); fill("policy", POLICY); fill("trumans", TRUMANS);
 </script>
 </body>
 </html>
