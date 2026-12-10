@@ -105,4 +105,4 @@ Videos (MuJoCo replay from logged states) are on the site: PPO episodes 0–2 on
 3. "New task without retraining" demo: add an obstacle-clearance cost from the heightmap. This is the method's main selling point and has no experiment behind it yet. Also check whether the local heightmap is actually enabled in the observation masks.
 4. A continuous-action MPPI baseline (perturb the 29 joint targets directly) to show why token space helps.
 5. Speed: replace Isaac as the imagination engine with MuJoCo Warp/MJX; try fewer samples and a shorter horizon.
-6. Videos of episodes 1–2 for the planner (recording on 2026-12-08), and a scene/room overlay in the renders.
+6. The planner's episodes 1–2 (seed 100, combo) were recorded on 2026-12-08 and are on the volume at `/data/inspect/nav_release/records/mppi_rec_combo_s100_ep{1,2}.npz`, but not yet pulled. Next time a pod is up, scp them to `~/chip-repro/results/records/`, render with `scripts/render_nav_records.py --pair policy_rec mppi_rec_combo`, and replace the PPO-only clips in the site's `NAV` list with side-by-side clips. Also add a scene/room overlay to the renders.

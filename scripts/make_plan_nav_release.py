@@ -32,6 +32,10 @@ parser.add_argument("--mppi_record", action="store_true", help="每个真实步�
 parser.add_argument("--mppi_start_temp", type=float, default=1.0)
 parser.add_argument("--mppi_start_plans", type=int, default=0)
 parser.add_argument("--mppi_reach_bonus", type=float, default=0.0)
+parser.add_argument("--mppi_speed_cap", type=float, default=0.0)
+parser.add_argument("--mppi_speed_weight", type=float, default=5.0)
+parser.add_argument("--mppi_angvel", type=float, default=0.0)
+parser.add_argument("--mppi_jacc", type=float, default=0.0)
 parser.add_argument("--mppi_dist_power", type=float, default=1.0)
 parser.add_argument("--mppi_terminal_scale", type=float, default=10.0)
 parser.add_argument("--mppi_prior_weight", type=float, default=0.05)
@@ -101,6 +105,8 @@ MPPI_BLOCK = '''
                                  goal_weight=args_cli.mppi_goal_scale, heading_weight=0.3 * args_cli.mppi_goal_scale,
                                  terminal_scale=args_cli.mppi_terminal_scale,
                                  reach_bonus=args_cli.mppi_reach_bonus, dist_power=args_cli.mppi_dist_power,
+                                 speed_cap=args_cli.mppi_speed_cap, speed_weight=args_cli.mppi_speed_weight,
+                                 angvel_weight=args_cli.mppi_angvel, jacc_weight=args_cli.mppi_jacc,
                                  height_weight=5.0 * args_cli.mppi_stab_scale, tilt_weight=2.0 * args_cli.mppi_stab_scale)
     world = world_mod.ReleaseNavWorld(uenv, cost=nav_cost)
     cfg = mppi_mod.MPPIConfig(horizon=args_cli.mppi_horizon, num_samples=uenv.num_envs, iters=args_cli.mppi_iters,
@@ -201,17 +207,23 @@ MPPI_BLOCK = '''
                      joint_names=np.array(list(uenv.robot.data.joint_names)), goal_xy=world.goal_xy_w()[0].cpu().numpy(),
                      outcome=outcome)
             print(f"[mppi] 录制 {len(rec_rp)} 帧 → {_out}", flush=True)
+        sp = [e.get("speed", 0.0) for e in log]; ti = [e.get("tilt_deg", 0.0) for e in log]
+        gait = {"max_speed": max(sp), "end_speed": sum(sp[-10:]) / max(1, len(sp[-10:])), "max_tilt_deg": max(ti), "mean_tilt_deg": sum(ti) / max(1, len(ti))}
         results.append({"episode": ep, "outcome": outcome, "time_s": log[-1]["t"], "start_dist": log[0]["dist"], "final_dist": log[-1]["dist"],
-                        "wall_s": round(time.time() - t0, 1), "log": log})
-        print(f"[mppi] ep{ep} 结果: {outcome} 用时 {log[-1]['t']:.2f}s 起点距 {log[0]['dist']:.2f} m 终点距 {log[-1]['dist']:.2f} m（墙钟 {time.time() - t0:.0f}s）", flush=True)
+                        "wall_s": round(time.time() - t0, 1), **gait, "log": log})
+        print(f"[mppi] ep{ep} 结果: {outcome} 用时 {log[-1]['t']:.2f}s 起点距 {log[0]['dist']:.2f} m 终点距 {log[-1]['dist']:.2f} m "
+              f"| 峰速 {gait['max_speed']:.2f} 末速 {gait['end_speed']:.2f} m/s 倾角 max {gait['max_tilt_deg']:.0f}° 均 {gait['mean_tilt_deg']:.1f}°（墙钟 {time.time() - t0:.0f}s）", flush=True)
 
     n = len(results); succ = [r for r in results if r["outcome"] == "success"]
     summary = {"mode": args_cli.mppi_mode, "episodes": n, "success": len(succ), "fell": sum(r["outcome"] == "fell" for r in results),
                "timeout": sum(r["outcome"] == "timeout" for r in results),
                "mean_time_success_s": (sum(r["time_s"] for r in succ) / len(succ)) if succ else None,
+               "mean_max_speed": sum(r["max_speed"] for r in results) / n, "mean_max_tilt_deg": sum(r["max_tilt_deg"] for r in results) / n,
+               "mean_tilt_deg": sum(r["mean_tilt_deg"] for r in results) / n,
                "mean_start_dist": sum(r["start_dist"] for r in results) / n}
     print(f"[mppi] 汇总 {args_cli.mppi_mode}: 成功 {len(succ)}/{n}，摔倒 {summary['fell']}，超时 {summary['timeout']}，"
-          f"成功局平均用时 {summary['mean_time_success_s'] if succ else float('nan'):.2f}s，平均起点距 {summary['mean_start_dist']:.2f} m", flush=True)
+          f"成功局平均用时 {summary['mean_time_success_s'] if succ else float('nan'):.2f}s，平均起点距 {summary['mean_start_dist']:.2f} m，"
+          f"峰速均 {summary['mean_max_speed']:.2f} m/s，倾角 max 均 {summary['mean_max_tilt_deg']:.0f}° 全程均 {summary['mean_tilt_deg']:.1f}°", flush=True)
     out = Path(args_cli.mppi_out); out.mkdir(parents=True, exist_ok=True)
     name = f"{args_cli.mppi_mode}_S{uenv.num_envs}_H{args_cli.mppi_horizon}_R{args_cli.mppi_repeat}_N{n}{args_cli.mppi_tag}"
     (out / f"{name}.json").write_text(json.dumps({"args": vars(args_cli), "summary": summary, "episodes": results}, default=str))

@@ -87,6 +87,11 @@ class NavCost:
     reach_radius: float = 0.3
     # 距离项的幂：2 时离目标越近梯度越小→不行；用 0.5 时近处梯度反而更大（sqrt），推最后一段
     dist_power: float = 1.0
+    # 步态质量（12/10 视频发现规划器是"冲"到目标的：1.6 m/s、前倾；PPO 0.8 m/s）
+    speed_cap: float = 0.0            # 水平速度超过 speed_cap (m/s) 的部分按 speed_weight 二次罚；0 关
+    speed_weight: float = 5.0
+    angvel_weight: float = 0.0        # 躯干角速度范数 (rad/s) 的线性罚
+    jacc_weight: float = 0.0          # 关节加速度均方（按 dt 差分）的罚，单位 rad/s²，内部 /1e3 归一
 
 
 class ReleaseNavWorld:
@@ -98,6 +103,7 @@ class ReleaseNavWorld:
         self.device = env.device
         self.cost = cost or NavCost()
         self.dt = env.step_dt
+        self._prev_jvel = None
         sp = float(env.scene.env_origins.norm(dim=-1).max())
         if sp > 1e-6:
             print(f"[ReleaseNavWorld] 警告：环境原点不重合（最大 {sp:.2f} m）。规划时请加 hydra 覆盖 env.scene.env_spacing=0，"
@@ -189,6 +195,14 @@ class ReleaseNavWorld:
             v = self.env.robot.data.root_lin_vel_w[:, :2]
             toward = (v * delta).sum(-1) / dist.clamp_min(1e-3)
             cost = cost - c.progress_weight * toward.clamp(max=1.5) * (dist > 0.3).float()
+        if c.speed_cap > 0:
+            sp = self.env.robot.data.root_lin_vel_w[:, :2].norm(dim=-1)
+            cost = cost + c.speed_weight * (sp - c.speed_cap).clamp_min(0).pow(2)
+        if c.angvel_weight > 0:
+            cost = cost + c.angvel_weight * self.env.robot.data.root_ang_vel_w.norm(dim=-1)
+        if c.jacc_weight > 0 and self._prev_jvel is not None:
+            jacc = (self.env.robot.data.joint_vel - self._prev_jvel) / self.dt
+            cost = cost + c.jacc_weight * jacc.pow(2).mean(-1) / 1e3
         return cost
 
     # ---------------------------------------------------------- 快照 / 恢复
@@ -226,6 +240,7 @@ class ReleaseNavWorld:
         return self.observe()               # observe() 自带"每个物理状态只推进一次历史"的保护
 
     def step(self, actions: torch.Tensor):
+        self._prev_jvel = self.env.robot.data.joint_vel.clone()
         self._physics_step(actions)
         return self._stage_cost() * self.dt, self._fallen()
 
@@ -239,8 +254,11 @@ class ReleaseNavWorld:
             action = action[None].expand(self.S, -1)
         if self._snap is not None:
             self.reset_to_snapshot(self.S)
+        self._prev_jvel = self.env.robot.data.joint_vel.clone()
         self._physics_step(action)
         self.observe()                      # 先把新状态推进历史缓冲，再存快照
         self.take_snapshot()
         dist = float((self.goal_xy_w()[0] - self._pelvis_xy()[0]).norm())
-        return {"dist": dist, "fallen": bool(self._fallen()[0]), "height": float(self.env.robot.data.root_pos_w[0, 2])}
+        d = self.env.robot.data
+        return {"dist": dist, "fallen": bool(self._fallen()[0]), "height": float(d.root_pos_w[0, 2]),
+                "speed": float(d.root_lin_vel_w[0, :2].norm()), "tilt_deg": float(self._tilt_deg()[0])}

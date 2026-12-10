@@ -36,7 +36,7 @@
   <p class="sub">
     Reproducing <a href="https://arxiv.org/abs/2609.06591">Unifying Physics-Based Humanoid Interaction with a Context-Conditioned Interaction Prior</a>
     (Li, Chen, Wong — SIGGRAPH Asia 2026) in IsaacLab, as a base for a sampling-based planner (MPPI/CEM) on top.
-    Code: <a href="https://github.com/DanGe19/chip-repro">github.com/DanGe19/chip-repro</a>. Last updated: <span id="date">2026-12-08</span>.
+    Code: <a href="https://github.com/DanGe19/chip-repro">github.com/DanGe19/chip-repro</a>. Last updated: <span id="date">2026-12-10</span>.
   </p>
 
   <h2>Data</h2>
@@ -156,7 +156,8 @@
   <p class="note">Reading the table: with zero task training the planner gets the robot to the goal in half the episodes, where sampling the prior alone never does; the trained PPO policy is still better (10/10) and twice as fast. Of the five failures, two are falls and three are timeouts within 0.4–1.6 m of the goal. Ablations (6 Dec, full table in <code>results/nav_release_summary.md</code>): elite carry-over makes reached episodes ~2× faster (3.1 s vs 5.6 s; PPO 2.7 s); an in-radius bonus removes the stalls just outside the 0.3 m goal radius; a second refinement round removes most falls at 3× compute; too many elites re-inject "stand still" plans and cause start-up stalls. Combining the three (elite 2 + in-radius bonus + 2 rounds) gives 8/10 on this goal set with zero falls and zero task training. <b>Seed check (6–8 Dec):</b> on new goal sets the trained PPO policy is not perfect either: 10/10, 8/10, 9/10 on seeds 100/200/300 (<b>27/30 = 90%</b>). On seed 200 the baseline planner gets 4/10 and the combined setting 5/10, so the 8/10 on seed 100 was partly luck; seed 300 is still incomplete. Raising the prior temperature during start-up to fix the remaining stalls did not help (4/10 on seed 200): it turned some stalls into falls. Full per-seed table in <code>results/nav_release_summary.md</code>. A note on method: a first round of ablations was run with a wrong temperature (λ = 0.5 instead of 1.0) and discarded; all numbers here use λ = 1.0, prior weight 0.01, seed 100.</p>
 <p class="note"><b>Closest related work</b> (found 5 Dec): <a href="https://arxiv.org/abs/2611.27338">Latent Jacobian Steer</a> (Nov 2026) steers a frozen BFM-Zero controller on the G1 with CEM in its continuous latent, simulator in the loop, no policy training — contact-rich tasks; <a href="https://arxiv.org/abs/2610.24675">FIBER</a> (Oct 2026) trains an offline flow planner in a frozen BFM latent; <a href="https://arxiv.org/abs/2312.02682">H-GAP</a> (2024) plans in a VQ token space with a learned dynamics model. Ours differs in using a discrete codebook with the context prior as the proposal distribution, the physics simulator as the model, and a like-for-like comparison with the RL high-level policy of the same system.</p>
 <h3>Videos</h3>
-<p>Replayed in MuJoCo from the states logged during evaluation (Isaac cannot render on our cloud machine). Green disc = goal (0.3 m success radius), blue dots = path walked. The scanned room is not drawn. Same start/goal pairs for both methods (seed 100, episodes 0–2).</p>
+<p>Replayed in MuJoCo from the states logged during evaluation (Isaac cannot render on our cloud machine). Green disc = goal (0.3 m success radius), blue dots = path walked. The scanned room is not drawn. Same start/goal pairs for both methods (seed 100, episodes 0–2; planner = elite 2 + in-radius bonus + 2 rounds).</p>
+<p class="note"><b>What the videos show that the table does not.</b> The planner's "successes" are not clean walks. Measured from the logged states: on episode 0 it reaches the goal at 1.6 m/s (PPO: 0.8 m/s) with the torso pitched forward, and on episode 2 its torso tilt averages 11° in the last second (PPO: 3°). Pelvis height and peak tilt stay within the fall thresholds, so these count as successes, but the gait would not be acceptable on hardware. The cause is the cost function: it rewards distance reduction and only weakly penalises posture, so the search finds that lunging is cheapest, and the elite / refinement improvements optimise that objective harder. Next step: add gait-quality terms (speed cap, stronger tilt and angular-velocity penalties, joint-acceleration penalty), raise the prior log-likelihood weight so the search stays near motions the prior considers natural, and report speed and tilt alongside success rate.</p>
 <div class="grid" id="nav"></div>
 <p class="note">Caveats: short episodes (start distance 1.8–2.8 m) and one scene; the planner runs ~50× slower than real time at S = 128 (each control step
     simulates 128 × 30 steps and runs the prior 10 times), so this is an offline planner for now. Numbers will be extended to longer paths and more scenes.</p>
@@ -188,10 +189,10 @@ const HOI = [
   // OMOMO 片段暂不展示：GMR 不考虑物体，接触重的动作有穿模，等换成物体感知的重定向再放。
 ];
 const NAV = [
-  {file:"nav/side_by_side_s100_ep0.mp4", cap:"<b>Same episode, PPO (left) vs. token MPPI (right)</b> — both reach the goal: PPO in 2.70 s, the planner in 2.38 s with no task training"},
-  {file:"nav/policy_rec_s100_ep1.mp4", cap:"<b>PPO policy</b>, episode 1 (planner version still recording)"},
-  {file:"nav/policy_rec_s100_ep2.mp4", cap:"<b>PPO policy</b>, episode 2 (planner version still recording)"},
-];
+  {file:"nav/side_by_side_s100_ep0.mp4", cap:"<b>Episode 0, PPO (left) vs. token MPPI (right).</b> Both reach the goal (PPO 2.70 s, planner 2.38 s), but the planner gets there by lunging: it leans forward and accelerates to 1.6–1.9 m/s (PPO walks at 0.8 m/s), then brakes with its legs splayed inside the goal disc. Not a walking gait."},
+  {file:"nav/side_by_side_s100_ep1.mp4", cap:"<b>Episode 1.</b> PPO succeeds; the planner never gets going (start-up stall) and times out 1.6 m from the goal."},
+  {file:"nav/side_by_side_s100_ep2.mp4", cap:"<b>Episode 2.</b> Both succeed (PPO 2.0 s, planner 3.5 s), but the planner's torso tilt averages 11° over the last second vs. 3° for PPO."},
+]
 const POLICY = [
   {file:"stage1_walk_side_by_side.mp4", cap:"<b>Reference (left) vs. policy in physics (right)</b> — same clip, 4096 envs × 1500 iters"},
 ];
