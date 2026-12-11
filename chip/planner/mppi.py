@@ -48,6 +48,8 @@ class MPPIConfig:
     start_temperature: float = 1.0  # 起步阶段（reset 后前 start_plans 次规划）用的先验温度：>1 让候选更分散，帮助迈出第一步
     start_plans: int = 0
     elite_carry: int = 0         # 把上一次规划最好的 N 条 token 序列（平移一步）原样塞进本轮前 N 个副本：永远不会比上次更差
+    policy_samples: int = 0      # 候选里有多少条来自"提议策略"（例如作者的 PPO 高层策略）：第 1 条取 argmax，其余按策略分布采样
+    policy_temperature: float = 1.0  # 策略提议的采样温度
     seed: Optional[int] = None
 
 
@@ -61,13 +63,16 @@ class PlanResult:
     mean_cost: float
     ess: float                           # 有效样本数 1/Σw²
     traj_tokens: torch.Tensor = field(default=None)   # (S, T) 最后一轮采到的 token 序列
+    best_src: str = "prior"              # 被执行的最优副本来自哪：prior / elite / policy
 
 
 class TokenMPPI:
     def __init__(self, cfg: MPPIConfig, prior_logits: Callable[[torch.Tensor], torch.Tensor],
-                 decode: Callable[[torch.Tensor, torch.Tensor], torch.Tensor], num_tokens: int, device="cpu"):
+                 decode: Callable[[torch.Tensor, torch.Tensor], torch.Tensor], num_tokens: int, device="cpu",
+                 policy_logits: Optional[Callable[[torch.Tensor], torch.Tensor]] = None):
         self.cfg = cfg
         self.prior_logits = prior_logits
+        self.policy_logits = policy_logits      # 可选：提议策略 logits(obs) -> (S, K)
         self.decode = decode
         self.K = num_tokens
         self.device = torch.device(device)
@@ -113,9 +118,17 @@ class TokenMPPI:
             logits = self.prior_logits(world.prop_hist())               # (S, K)
             p = self._proposal(logits, t)
             tok = self._sample(p)
+            n_el = 0
             if self.elites is not None and t < self.elites.shape[1] - 1:
-                n = min(self.elites.shape[0], S)
-                tok[:n] = self.elites[:n, t]          # 精英副本：重放上次方案的后续（最后一步仍按先验采）
+                n_el = min(self.elites.shape[0], S)
+                tok[:n_el] = self.elites[:n_el, t]    # 精英副本：重放上次方案的后续（最后一步仍按先验采）
+            n_po = min(self.cfg.policy_samples, S - n_el) if self.policy_logits is not None else 0
+            if n_po > 0:
+                # 策略提议副本：紧跟在精英之后。第 1 条执行策略的 argmax（= 确定性 PPO），其余按策略分布加温度采样
+                pl = self.policy_logits(world.prop_hist())[n_el:n_el + n_po]
+                ptok = self._sample((pl / max(self.cfg.policy_temperature, 1e-6)).softmax(-1))
+                ptok[0] = pl[0].argmax()
+                tok[n_el:n_el + n_po] = ptok
             tokens[:, t] = tok
             logp_sum += F.log_softmax(logits, -1).gather(1, tok[:, None]).squeeze(1) * alive
             for _ in range(R):
@@ -149,9 +162,12 @@ class TokenMPPI:
         cost, tokens, w = last
         q0 = self.q[0]
         best = int(cost.argmin())
+        n_el = self.elites.shape[0] if self.elites is not None else 0
+        n_po = self.cfg.policy_samples if self.policy_logits is not None else 0
+        src = "elite" if best < n_el else ("policy" if best < n_el + n_po else "prior")
         res = PlanResult(token=tokens[best, 0], q0=q0, costs=cost, weights=w,
                          best_cost=float(cost.min()), mean_cost=float(cost.mean()),
-                         ess=float(1.0 / (w * w).sum()), traj_tokens=tokens)
+                         ess=float(1.0 / (w * w).sum()), traj_tokens=tokens, best_src=src)
         # 滚动时域：把分布向前平移一步，最后一步回到先验（None → 由 _proposal 处理）
         self.q = torch.cat([self.q[1:], torch.full((1, self.K), 1.0 / self.K, device=self.q.device)], 0) if T > 1 else None
         self.n_plans += 1

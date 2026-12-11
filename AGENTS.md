@@ -1,6 +1,6 @@
 # AGENTS.md: handoff notes for AI agents working on this repo
 
-Read this first. It records what this project is, what has been done, what worked, what broke, and how to keep going without repeating mistakes. Last updated 2026-12-08.
+Read this first. **For the current state and the immediate next step, read `docs/handoff_2026-12-10.md` after this file.** It records what this project is, what has been done, what worked, what broke, and how to keep going without repeating mistakes. Last updated 2026-12-10.
 
 ## 1. What the project is
 
@@ -57,7 +57,13 @@ What we learned:
 - Weight tuning alone is not the bottleneck; sample quality is. 10 episodes per cell is noisy, so quote multi-seed means.
 - Speed: about 5 min of wall time per 8 s episode (about 15 min with 2 rounds), roughly 50× slower than real time, so the planner is offline only for now.
 
-Videos (MuJoCo replay from logged states) are on the site: PPO episodes 0–2 on seed 100, plus a side-by-side of episode 0 (PPO 2.70 s vs planner 2.38 s; both succeed).
+Videos (MuJoCo replay from logged states) are on the site: three side-by-side clips (seed 100, episodes 0–2). **They revealed that the planner's "successes" are lunges, not walks**: it reaches the goal at 1.6 m/s with the torso pitched forward (PPO: 0.8 m/s, upright).
+
+Gait-cost ablation (2026-12-10/11, seed 100, combo base; full table in `results/nav_release_summary.md`): speed cap + ang-vel penalty (gaitA) 3/10 with 2 falls and 5 stalls; + prior weight 0.1 (gaitB) 2/10; + joint-accel penalty (gaitC) 1/10. Successful episodes then walk like PPO (end 0.7 m/s, tilt 3–5°) but the rest stall short of the goal, and falls did not go away. **Conclusion: with the context prior as the only proposal, cost tuning only trades lunging for stalling. The bottleneck is the candidate set — the prior has no goal input, so "walk steadily to the goal" sequences are rare.** Treat all MPPI success rates above as counts that ignore gait quality.
+
+Current experiment (`scripts/pod_eval_proposal.sh`, planner flags `--mppi_policy_samples/--mppi_policy_temp/--mppi_prior_temp`, planner reports `best_src` = which proposal the executed plan came from):
+- `mixP`: 32 of 128 candidates come from the authors' PPO high-level policy (`pi_net.encoder`, 1 argmax + 31 sampled), the rest from the prior. Not zero-training (uses their trained policy as a proposal source) — must be labelled as such. Key readout: the per-episode `best_src` counts. If ≳95 % policy, the planner adds nothing on this task; the value would then have to be shown on a task PPO was not trained for (obstacle cost, crouch-at-goal).
+- `narrow`: zero-training; prior temperature 0.7 and top-8 tokens only.
 
 ## 5. Infrastructure (RunPod) and how to operate it
 
@@ -78,6 +84,7 @@ Videos (MuJoCo replay from logged states) are on the site: PPO episodes 0–2 on
 - **Auto-stop**: end long queues with `runpodctl stop pod "$RUNPOD_POD_ID"`. This works. Never `pkill -f` broadly: in November a stray `pkill` killed the job, the pod idled, and the balance hit $0.
 - **The Pod has no GitHub credentials.** It can pull but not push. Code changes go: edit → the owner pushes from their Mac → `git pull` on the Pod. If the Pod clone has local commits, pull with `git pull --no-rebase --no-edit` (a merge); never reset it. To get files off the Pod, the owner runs `scp -P <port> -i ~/.ssh/id_ed25519 root@<pod-ip>:...` on their Mac. **Port and IP change with every pod; read them from the pod's Connect tab.**
 - **Web terminal quirks** (when driving it through a browser): typed keys and Ctrl+C don't reach xterm, but a synthetic `paste` ClipboardEvent followed by Enter does. Long pastes get truncated, so write files in ~300-char base64 chunks and verify with md5sum. Output is only readable from screenshots. Launch long jobs with `setsid nohup ... < /dev/null > log 2>&1 &`.
+- **RunPod console actions (checking stock, Deploy, Stop) are now done by the owner in their own browser**: the owner started getting CAPTCHAs after the agent polled the deploy page from the built-in browser. The agent only drives the Pod's web terminal.
 - **Budget is tight** (top-ups of about $10). Check the balance before long runs, always end queues with auto-stop, and don't leave pods idle overnight.
 - **Shared account.** Pods named `qarf-*` belong to the owner's other project. Don't stop, modify or compete with them unless asked.
 
@@ -101,7 +108,7 @@ Videos (MuJoCo replay from logged states) are on the site: PPO episodes 0–2 on
 ## 8. Open items / next steps
 
 1. Finish seed 300 for the baseline and the combo, then report three-seed means. PPO is already done (27/30).
-2. Fix the remaining start-up stalls without causing falls (ideas: mix some PPO-proposed tokens into the candidate pool as a labelled extra row; more samples only during the first second).
+2. Read `mixP` / `narrow` results (`/data/inspect/proposal_*.log`, `proposal_done.txt`), update the summary and site, then decide positioning: (a) honest zero-training line with a stated ceiling, plus (b) "PPO proposal + planner refinement" as a second line whose selling point is editing a frozen policy's behaviour without retraining.
 3. "New task without retraining" demo: add an obstacle-clearance cost from the heightmap. This is the method's main selling point and has no experiment behind it yet. Also check whether the local heightmap is actually enabled in the observation masks.
 4. A continuous-action MPPI baseline (perturb the 29 joint targets directly) to show why token space helps.
 5. Speed: replace Isaac as the imagination engine with MuJoCo Warp/MJX; try fewer samples and a shorter horizon.

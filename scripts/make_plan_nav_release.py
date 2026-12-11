@@ -28,6 +28,9 @@ parser.add_argument("--mppi_stab_scale", type=float, default=1.0)
 parser.add_argument("--mppi_crouch", type=float, default=0.0)
 parser.add_argument("--mppi_goal_scale", type=float, default=1.0)
 parser.add_argument("--mppi_elite", type=int, default=0)
+parser.add_argument("--mppi_policy_samples", type=int, default=0, help="候选里来自作者 PPO 高层策略的条数（0=纯零训练）")
+parser.add_argument("--mppi_policy_temp", type=float, default=1.0)
+parser.add_argument("--mppi_prior_temp", type=float, default=1.0, help="先验采样温度（<1 更保守）")
 parser.add_argument("--mppi_record", action="store_true", help="每个真实步记录 env0 的根位姿和关节角，存成 npz（离线用 MuJoCo 渲染）")
 parser.add_argument("--mppi_start_temp", type=float, default=1.0)
 parser.add_argument("--mppi_start_plans", type=int, default=0)
@@ -101,6 +104,11 @@ MPPI_BLOCK = '''
         a = player.get_action(obs_dict, is_deterministic=True)
         return a["A_LLC"] if isinstance(a, dict) else a
 
+    @torch.no_grad()
+    def policy_logits(obs_dict):
+        # 作者的 PPO 高层策略 = pi_net.encoder（看目标指令），返回 token 上的 Categorical
+        return pi_net.encoder(obs_dict).distribution.logits
+
     nav_cost = world_mod.NavCost(progress_weight=args_cli.mppi_progress, crouch_height=args_cli.mppi_crouch,
                                  goal_weight=args_cli.mppi_goal_scale, heading_weight=0.3 * args_cli.mppi_goal_scale,
                                  terminal_scale=args_cli.mppi_terminal_scale,
@@ -112,8 +120,11 @@ MPPI_BLOCK = '''
     cfg = mppi_mod.MPPIConfig(horizon=args_cli.mppi_horizon, num_samples=uenv.num_envs, iters=args_cli.mppi_iters,
                               lam=args_cli.mppi_lam, prior_weight=args_cli.mppi_prior_weight, top_k=args_cli.mppi_topk,
                               token_repeat=args_cli.mppi_repeat, seed=0, elite_carry=args_cli.mppi_elite,
-                              start_temperature=args_cli.mppi_start_temp, start_plans=args_cli.mppi_start_plans)
-    planner = mppi_mod.TokenMPPI(cfg, prior_logits, decode, K, device=dev)
+                              start_temperature=args_cli.mppi_start_temp, start_plans=args_cli.mppi_start_plans,
+                              prior_temperature=args_cli.mppi_prior_temp,
+                              policy_samples=args_cli.mppi_policy_samples, policy_temperature=args_cli.mppi_policy_temp)
+    planner = mppi_mod.TokenMPPI(cfg, prior_logits, decode, K, device=dev,
+                                 policy_logits=policy_logits if args_cli.mppi_policy_samples > 0 else None)
 
     env.reset()
     world.observe()
@@ -165,6 +176,7 @@ MPPI_BLOCK = '''
             world.observe(); world.take_snapshot()
         log, tok, t0, info = [], None, time.time(), {}
         outcome = "timeout"
+        src_count = {}
         rec_rp, rec_rq, rec_dq = [], [], []
         if rec is not None:
             rec.start_recording(f"{args_cli.mppi_mode}{args_cli.mppi_tag}-ep{ep}")
@@ -174,7 +186,8 @@ MPPI_BLOCK = '''
             if args_cli.mppi_mode == "mppi":
                 if t % cfg.token_repeat == 0:
                     res = planner.plan(world); tok = res.token
-                    info = {"best": round(res.best_cost, 3), "ess": round(res.ess, 1)}
+                    info = {"best": round(res.best_cost, 3), "ess": round(res.ess, 1), "src": res.best_src}
+                    src_count[res.best_src] = src_count.get(res.best_src, 0) + 1
                     world.reset_to_snapshot(uenv.num_envs)   # 想象结束后副本停在想象终点：解码真实动作前必须先回到真实状态
                 action = decode({k: v[:1] for k, v in world.prop().items()}, tok[None])[0]
             elif args_cli.mppi_mode == "prior":
@@ -210,9 +223,10 @@ MPPI_BLOCK = '''
         sp = [e.get("speed", 0.0) for e in log]; ti = [e.get("tilt_deg", 0.0) for e in log]
         gait = {"max_speed": max(sp), "end_speed": sum(sp[-10:]) / max(1, len(sp[-10:])), "max_tilt_deg": max(ti), "mean_tilt_deg": sum(ti) / max(1, len(ti))}
         results.append({"episode": ep, "outcome": outcome, "time_s": log[-1]["t"], "start_dist": log[0]["dist"], "final_dist": log[-1]["dist"],
-                        "wall_s": round(time.time() - t0, 1), **gait, "log": log})
+                        "wall_s": round(time.time() - t0, 1), **gait, "best_src": src_count, "log": log})
+        src_str = (" 最优来源 " + "/".join(f"{k}{v}" for k, v in sorted(src_count.items()))) if src_count else ""
         print(f"[mppi] ep{ep} 结果: {outcome} 用时 {log[-1]['t']:.2f}s 起点距 {log[0]['dist']:.2f} m 终点距 {log[-1]['dist']:.2f} m "
-              f"| 峰速 {gait['max_speed']:.2f} 末速 {gait['end_speed']:.2f} m/s 倾角 max {gait['max_tilt_deg']:.0f}° 均 {gait['mean_tilt_deg']:.1f}°（墙钟 {time.time() - t0:.0f}s）", flush=True)
+              f"| 峰速 {gait['max_speed']:.2f} 末速 {gait['end_speed']:.2f} m/s 倾角 max {gait['max_tilt_deg']:.0f}° 均 {gait['mean_tilt_deg']:.1f}°{src_str}（墙钟 {time.time() - t0:.0f}s）", flush=True)
 
     n = len(results); succ = [r for r in results if r["outcome"] == "success"]
     summary = {"mode": args_cli.mppi_mode, "episodes": n, "success": len(succ), "fell": sum(r["outcome"] == "fell" for r in results),

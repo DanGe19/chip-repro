@@ -34,3 +34,16 @@ Same configs on new goal sets (seeds 200, 300). Success / falls / timeouts per 1
 
 Notes: PPO is not perfect on new goal sets either (90% over three seeds). The 8/10 of the combo on seed 100 was partly luck; on seed 200 it is one success above the baseline.
 Raising the prior temperature at start-up did not help (4/10 vs 5/10 on seed 200): it gets some robots moving but also admits unstable tokens, turning stalls into falls. Dropped.
+
+## Gait-cost ablation (10–11 Dec, seed 100, combo base, 10 eps each)
+
+Motivation: videos showed the combo planner *lunges* (peak 1.6–1.9 m/s, torso pitched) rather than walks (PPO ≈ 1.2 m/s peak, 0.8 m/s end). Cost rewarded distance only, so we added gait terms.
+
+| config | extra cost terms | success | fell | timeout | mean peak speed | typical failure |
+|---|---|---|---|---|---|---|
+| combo (ref) | – | 8/10 | 0 | 2 | ~1.8 m/s | lunge |
+| gaitA | speed cap 1.0 m/s (×5 quadratic) + ang-vel 0.5 | 3/10 | 2 | 5 | 1.29 | stalls 0.2–1.0 m short; falls at 1.7–2.6 m/s (tilt 47–63°) |
+| gaitB | gaitA + prior_weight 0.01→0.1 | 2/10 | 2 | 6 | 1.45 | same, slower end speed (~0.2 m/s) |
+| gaitC | gaitB + joint-accel 0.5 | 1/10 | 1 | 8 | 1.15 | almost all stall |
+
+Successful gaitA episodes do walk like PPO (end speed ~0.7 m/s, tilt 3–5°), but constraining the search makes the rest stall, and falls were not reduced (1–2 per config, all at high speed). Conclusion: with the context prior as the only proposal, cost tuning trades "lunge" for "stall"; the candidate set lacks "walk steadily toward the goal" sequences because the prior has no goal input. Next: change the proposal source (`scripts/pod_eval_proposal.sh`: PPO-mixed proposals `mixP`, and zero-training narrowed prior `narrow`).
