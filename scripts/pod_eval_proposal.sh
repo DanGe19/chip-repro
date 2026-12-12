@@ -4,7 +4,7 @@
 #   narrow : 零训练。先验温度 0.7 + 只在先验 top-8 token 里采（候选更像先验最确信的"自然步态"），距离代价仍主导选择。
 # 结束写 /data/inspect/proposal_done.txt，并自动关机
 set -u
-cd /data/chip-repro && git pull -q --no-rebase --no-edit; python3 scripts/make_plan_nav_release.py --release /data/chip_release
+cd /data/chip-repro && git pull -q --no-rebase --no-edit; /data/IsaacLab/isaaclab.sh -p scripts/make_plan_nav_release.py --release /data/chip_release
 cd /data/chip_release
 BASE="--test --task Unitree-G1-SceneNavigation-Play-v0 --num_envs 128 --cfg_train vq_prior_ppo_nav --checkpoint checkpoints/navigation.pth env.enable_depthmap=false env.scene.env_spacing=0.0 --headless --mppi_steps 400 --mppi_horizon 30 --mppi_repeat 3 --mppi_lam 1.0 --mppi_episodes 10 --mppi_seed 100 --mppi_mode mppi --mppi_prior_weight 0.01 --mppi_elite 2 --mppi_reach_bonus 2.0 --mppi_iters 2 --mppi_record"
 run() { tag=$1; shift; echo "== $tag $(date)"; /data/IsaacLab/isaaclab.sh -p scripts/rl_games/plan_nav_mppi.py $BASE --mppi_tag "_$tag" "$@" > /data/inspect/proposal_$tag.log 2>&1; grep -a '汇总' /data/inspect/proposal_$tag.log | tail -1; }

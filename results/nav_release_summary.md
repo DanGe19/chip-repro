@@ -47,3 +47,15 @@ Motivation: videos showed the combo planner *lunges* (peak 1.6–1.9 m/s, torso 
 | gaitC | gaitB + joint-accel 0.5 | 1/10 | 1 | 8 | 1.15 | almost all stall |
 
 Successful gaitA episodes do walk like PPO (end speed ~0.7 m/s, tilt 3–5°), but constraining the search makes the rest stall, and falls were not reduced (1–2 per config, all at high speed). Conclusion: with the context prior as the only proposal, cost tuning trades "lunge" for "stall"; the candidate set lacks "walk steadily toward the goal" sequences because the prior has no goal input. Next: change the proposal source (`scripts/pod_eval_proposal.sh`: PPO-mixed proposals `mixP`, and zero-training narrowed prior `narrow`).
+
+## Proposal-source experiments (12 Dec, seed 100, combo base, 10 eps each)
+
+| config | proposal | success | fell | timeout | mean time (succ.) | mean peak speed | tilt (max / mean) | notes |
+|---|---|---|---|---|---|---|---|---|
+| combo (ref) | prior, top-32, T=1 | 8/10 | 0 | 2 | 4.3 s | ~1.8 m/s | lunges | |
+| mixP | 32 of 128 candidates from the PPO policy (1 argmax + 31 sampled), rest prior | 5/10 | 2 | 3 | 3.3 s | 1.60 m/s | – | executed plan came from a PPO candidate only ~5–10 % of the time (per-episode `best_src`); the 0.6 s distance cost prefers the prior's lunges over PPO's walking candidates |
+| narrow | prior, top-8, T=0.7 | 5/10 | **0** | 5 | 5.1 s | 1.42 m/s | 18° / 5.1° | best gait of any zero-training setting; 3 of the 5 timeouts end 0.35–0.50 m from the goal (just outside the 0.3 m radius) |
+
+Per-episode narrow: ep0 S 3.6 s · ep1 T 1.08 m · ep2 S 5.0 s · ep3 T 1.88 m · ep4 T 0.44 m · ep5 S 6.2 s · ep6 S 6.6 s · ep7 T 0.50 m · ep8 T 0.35 m · ep9 S 3.9 s.
+
+Reading: narrowing the prior removes falls and lunging at the price of stalls at the goal edge; PPO proposals alone are not selected under the current cost. Next: (1) narrow + larger in-radius bonus / terminal approach term to recover the near-goal timeouts; (2) mixP + speed cap 1.0 m/s.

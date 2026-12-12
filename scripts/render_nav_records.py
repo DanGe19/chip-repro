@@ -15,6 +15,17 @@ os.environ.setdefault("MUJOCO_GL", "egl")
 import mujoco
 
 
+def ffmpeg_bin():
+    import shutil
+    if shutil.which("ffmpeg"):
+        return "ffmpeg"
+    import imageio_ffmpeg
+    return imageio_ffmpeg.get_ffmpeg_exe()
+
+
+FFMPEG = None
+
+
 def load_model(xml: Path):
     m = mujoco.MjModel.from_xml_path(str(xml))
     names = [mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_JOINT, j) for j in range(m.njnt)]
@@ -35,7 +46,7 @@ def render_one(m, jnames, npz: Path, out_mp4: Path, label: str, w=640, h=480):
     cam = mujoco.MjvCamera(); cam.distance = 3.2; cam.elevation = -25; cam.azimuth = 135
     path = []
     tmp = out_mp4.with_suffix(".raw")
-    ff = subprocess.Popen(["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}",
+    ff = subprocess.Popen([FFMPEG, "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}",
                            "-r", f"{fps:g}", "-i", "-", "-vf", f"drawtext=text='{label}  {outcome}':x=10:y=10:fontsize=20:fontcolor=white:box=1:boxcolor=black@0.5",
                            "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "veryfast", str(out_mp4)], stdin=subprocess.PIPE)
     for t in range(rp.shape[0]):
@@ -66,14 +77,26 @@ def main():
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--xml", type=Path, required=True)
     ap.add_argument("--pair", nargs=2, default=None, help="两个前缀（如 policy_rec mppi_rec_combo），同一局左右拼接")
+    ap.add_argument("--grid", nargs="+", default=None, help="2–4 个前缀，同一局拼成 2x2 网格（grid_s<seed>_ep<k>.mp4）")
+    ap.add_argument("--eps", nargs="*", type=int, default=None, help="只处理这些局号")
+    ap.add_argument("--seed", type=int, default=None, help="只处理这个种子")
     a = ap.parse_args()
+    global FFMPEG
+    FFMPEG = ffmpeg_bin()
     a.out.mkdir(parents=True, exist_ok=True)
     m, jn = load_model(a.xml)
-    labels = {"policy_rec": "PPO (trained)", "mppi_rec_combo": "Token MPPI (no training)"}
+    labels = {"policy_rec": "PPO (trained)", "mppi_rec_combo": "Token MPPI combo (no training)",
+              "mppi_gaitA": "combo + speed cap (gaitA)", "mppi_gaitB": "gaitA + prior w0.1 (gaitB)", "mppi_gaitC": "gaitB + joint-accel (gaitC)",
+              "mppi_mixP": "PPO-mixed proposals (mixP)", "mppi_narrow": "narrowed prior (narrow)"}
+    want = set(a.grid or []) | set(a.pair or [])
     done = {}
     for npz in sorted(a.records.glob("*.npz")):
         stem = npz.stem
         pre = re.sub(r"_s\d+_ep\d+$", "", stem)
+        mm = re.search(r"_s(\d+)_ep(\d+)$", stem)
+        if want and pre not in want: continue
+        if a.seed is not None and (not mm or int(mm.group(1)) != a.seed): continue
+        if a.eps is not None and (not mm or int(mm.group(2)) not in a.eps): continue
         mp4 = a.out / f"{stem}.mp4"
         if not mp4.exists():
             render_one(m, jn, npz, mp4, labels.get(pre, pre))
@@ -86,10 +109,29 @@ def main():
             other = done.get(R + stem[len(L):])
             if other is None: continue
             sbs = a.out / f"side_by_side{stem[len(L):]}.mp4"
-            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(mp4), "-i", str(other), "-filter_complex",
+            subprocess.run([FFMPEG, "-y", "-loglevel", "error", "-i", str(mp4), "-i", str(other), "-filter_complex",
                             "[0:v]tpad=stop_mode=clone:stop_duration=10[a];[1:v]tpad=stop_mode=clone:stop_duration=10[b];[a][b]hstack=inputs=2:shortest=0[v]",
                             "-map", "[v]", "-t", "8.2", "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", str(sbs)], check=True)
             print("并排:", sbs)
+    if a.grid:
+        pres = a.grid
+        suffixes = sorted({stem[len(pres[0]):] for stem in done if stem.startswith(pres[0] + "_")})
+        for suf in suffixes:
+            vids = [done.get(p + suf) for p in pres]
+            if any(v is None for v in vids): continue
+            n = len(vids)
+            ins = sum([["-i", str(v)] for v in vids], [])
+            pads = "".join(f"[{i}:v]tpad=stop_mode=clone:stop_duration=10[v{i}];" for i in range(n))
+            if n == 2:
+                lay = "[v0][v1]hstack=inputs=2[v]"
+            elif n == 3:
+                lay = "[v0][v1][v2]hstack=inputs=3[v]"
+            else:
+                lay = "[v0][v1]hstack=inputs=2[t];[v2][v3]hstack=inputs=2[b];[t][b]vstack=inputs=2[v]"
+            out = a.out / f"grid{suf}.mp4"
+            subprocess.run([FFMPEG, "-y", "-loglevel", "error", *ins, "-filter_complex", pads + lay, "-map", "[v]", "-t", "8.2",
+                            "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", str(out)], check=True)
+            print("网格:", out)
 
 
 if __name__ == "__main__":
