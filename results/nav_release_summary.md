@@ -59,3 +59,15 @@ Successful gaitA episodes do walk like PPO (end speed ~0.7 m/s, tilt 3–5°), b
 Per-episode narrow: ep0 S 3.6 s · ep1 T 1.08 m · ep2 S 5.0 s · ep3 T 1.88 m · ep4 T 0.44 m · ep5 S 6.2 s · ep6 S 6.6 s · ep7 T 0.50 m · ep8 T 0.35 m · ep9 S 3.9 s.
 
 Reading: narrowing the prior removes falls and lunging at the price of stalls at the goal edge; PPO proposals alone are not selected under the current cost. Next: (1) narrow + larger in-radius bonus / terminal approach term to recover the near-goal timeouts; (2) mixP + speed cap 1.0 m/s.
+
+## Round 2 (13 Dec, seed 100, combo base, 10 eps each)
+
+| config | success | fell | timeout | mean time (succ.) | mean peak speed | tilt max/mean | notes |
+|---|---|---|---|---|---|---|---|
+| narrowR = narrow + reach bonus 4.0 | 6/10 | 1 | 3 | 4.5 s | 1.31 | 16° / 5.9° | recovers ep4, ep8; ep5 lunges to 2.2 m/s and falls |
+| mixPcap = mixP + speed cap 1.0 (×5) + angvel 0.5 | 4/10 | 0 | 6 | 4.5 s | 1.17 | 13° / 5.1° | PPO candidates executed up to 12/20 plans per episode; timeouts end 0.85–1.98 m short |
+
+Per-episode narrowR: S 3.6 · T 1.60 · S 4.1 · T 1.66 · S 5.0 · F 5.0 · S 5.9 · T 2.17 · S 3.8 · S 4.5.
+Per-episode mixPcap: S 2.8 · T 1.94 · S 7.1 · T 1.36 · T 1.14 · T 1.98 · T 2.12 · S 4.6 · S 3.2 · T 0.85.
+
+Conclusion after 11 planner settings: token-level search on this task trades success against gait; no setting reaches PPO on both. Next: change the search level — plan waypoints fed to the frozen goal-conditioned PPO (see AGENTS.md).
