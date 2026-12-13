@@ -50,6 +50,11 @@ class MPPIConfig:
     elite_carry: int = 0         # 把上一次规划最好的 N 条 token 序列（平移一步）原样塞进本轮前 N 个副本：永远不会比上次更差
     policy_samples: int = 0      # 候选里有多少条来自"提议策略"（例如作者的 PPO 高层策略）：第 1 条取 argmax，其余按策略分布采样
     policy_temperature: float = 1.0  # 策略提议的采样温度
+    # 热启动均值 + 离散小扰动（借 Whole-Body MPPI "上次的解 + 噪声"的思路）：
+    # warm_frac 比例的副本以"当前最优 token 序列"为均值，每个位置以 warm_keep 概率保留原 token，否则从先验重采。
+    # 第一个热启动副本原样保留（等价 elite）。0 = 关。
+    warm_frac: float = 0.0
+    warm_keep: float = 0.8
     seed: Optional[int] = None
 
 
@@ -81,6 +86,8 @@ class TokenMPPI:
             self.gen.manual_seed(cfg.seed)
         self.q: Optional[torch.Tensor] = None     # (T, K) 上一次规划得到的每步分布（滚动时域时可平移复用）
         self.elites: Optional[torch.Tensor] = None  # (N, T) 上一次最好的 N 条 token 序列，已平移一步
+        self.mean_tokens: Optional[torch.Tensor] = None  # (T,) 热启动均值：当前最优 token 序列
+        self.mean_valid: int = 0                    # mean_tokens 前多少位有效（跨规划平移后最后一位无效）
         self.n_plans = 0
 
     # ------------------------------------------------------------------ 内部
@@ -129,6 +136,13 @@ class TokenMPPI:
                 ptok = self._sample((pl / max(self.cfg.policy_temperature, 1e-6)).softmax(-1))
                 ptok[0] = pl[0].argmax()
                 tok[n_el:n_el + n_po] = ptok
+            n_w = int(round(self.cfg.warm_frac * S)) if (self.mean_tokens is not None and t < self.mean_valid) else 0
+            n_w = min(n_w, S - n_el - n_po)
+            if n_w > 0:
+                a, b = n_el + n_po, n_el + n_po + n_w
+                keep = torch.rand(n_w, generator=self.gen).to(tok.device) < self.cfg.warm_keep
+                keep[0] = True                                   # 第一个热启动副本 = 均值本身
+                tok[a:b] = torch.where(keep, self.mean_tokens[t].expand(n_w), tok[a:b])
             tokens[:, t] = tok
             logp_sum += F.log_softmax(logits, -1).gather(1, tok[:, None]).squeeze(1) * alive
             for _ in range(R):
@@ -149,6 +163,9 @@ class TokenMPPI:
         last = None
         for _ in range(self.cfg.iters):
             cost, tokens, _ = self.rollout_round(world)
+            if self.cfg.warm_frac > 0:
+                # 同一次规划的下一轮：均值换成这一轮的最优（全部 T 位有效）
+                self.mean_tokens = tokens[int(cost.argmin())].clone(); self.mean_valid = T
             c = cost - cost.min()
             if self.cfg.normalize_costs:
                 c = c / cost.std().clamp(min=1e-6)
@@ -164,13 +181,17 @@ class TokenMPPI:
         best = int(cost.argmin())
         n_el = self.elites.shape[0] if self.elites is not None else 0
         n_po = self.cfg.policy_samples if self.policy_logits is not None else 0
-        src = "elite" if best < n_el else ("policy" if best < n_el + n_po else "prior")
+        n_w = int(round(self.cfg.warm_frac * self.cfg.num_samples)) if self.cfg.warm_frac > 0 else 0
+        src = "elite" if best < n_el else ("policy" if best < n_el + n_po else ("warm" if best < n_el + n_po + n_w else "prior"))
         res = PlanResult(token=tokens[best, 0], q0=q0, costs=cost, weights=w,
                          best_cost=float(cost.min()), mean_cost=float(cost.mean()),
                          ess=float(1.0 / (w * w).sum()), traj_tokens=tokens, best_src=src)
         # 滚动时域：把分布向前平移一步，最后一步回到先验（None → 由 _proposal 处理）
         self.q = torch.cat([self.q[1:], torch.full((1, self.K), 1.0 / self.K, device=self.q.device)], 0) if T > 1 else None
         self.n_plans += 1
+        if self.cfg.warm_frac > 0 and T > 1:
+            # 跨规划：均值平移一步（已执行第一个 token），最后一位无效
+            self.mean_tokens = torch.roll(tokens[best], -1, 0); self.mean_valid = T - 1
         if self.cfg.elite_carry > 0 and T > 1:
             idx = cost.topk(min(self.cfg.elite_carry, cost.numel()), largest=False).indices
             self.elites = torch.roll(tokens[idx], -1, dims=1)   # 平移一步；最后一列会被先验采样覆盖
@@ -179,4 +200,5 @@ class TokenMPPI:
     def reset(self):
         self.q = None
         self.elites = None
+        self.mean_tokens = None; self.mean_valid = 0
         self.n_plans = 0

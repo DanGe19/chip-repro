@@ -62,3 +62,24 @@ def test_top_k_restricts_sampling():
     res = planner.plan(world)
     toks = set(res.traj_tokens[:, 0].tolist())
     assert toks <= {0, 1, 15}, toks
+
+
+def test_warm_start_mean_plus_noise():
+    """热启动：大比例副本围绕当前最优序列做逐位小扰动。少样本下也应到达，且绝大多数执行的 token 来自 warm 副本。"""
+    torch.manual_seed(0)
+    world = ToyWorld(ToyWorldCfg())
+    cfg = MPPIConfig(horizon=12, num_samples=64, iters=2, lam=0.2, prior_weight=0.02, seed=0,
+                     warm_frac=0.75, warm_keep=0.8)
+    planner = TokenMPPI(cfg, world.prior_logits, world.decode, num_tokens=world.cfg.num_tokens)
+    planner.reset()
+    srcs, steps = [], None
+    for t in range(60):
+        res = planner.plan(world)
+        srcs.append(res.best_src)
+        dist, hit = world.real_step(res.token)
+        assert not hit
+        if dist < 0.08:
+            steps = t + 1; break
+    assert steps is not None and steps <= 40, steps
+    assert planner.mean_tokens is not None and planner.mean_valid == planner._num_plan_steps() - 1
+    assert srcs.count("warm") >= len(srcs) // 2, srcs

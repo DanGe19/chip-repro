@@ -44,6 +44,8 @@ parser.add_argument("--mppi_goal_scale", type=float, default=1.0)
 parser.add_argument("--mppi_elite", type=int, default=0)
 parser.add_argument("--mppi_policy_samples", type=int, default=0, help="候选里来自作者 PPO 高层策略的条数（0=纯零训练）")
 parser.add_argument("--mppi_policy_temp", type=float, default=1.0)
+parser.add_argument("--mppi_warm_frac", type=float, default=0.0, help="热启动副本比例（均值=当前最优 token 序列，逐位小概率换 token）")
+parser.add_argument("--mppi_warm_keep", type=float, default=0.8, help="热启动副本每个位置保留均值 token 的概率")
 parser.add_argument("--mppi_prior_temp", type=float, default=1.0, help="先验采样温度（<1 更保守）")
 parser.add_argument("--mppi_record", action="store_true", help="每个真实步记录 env0 的根位姿和关节角，存成 npz（离线用 MuJoCo 渲染）")
 parser.add_argument("--mppi_start_temp", type=float, default=1.0)
@@ -116,7 +118,8 @@ MPPI_BLOCK = '''
     @torch.no_grad()
     def policy_action(obs_dict):
         # 他们的高层策略：返回 {"A_Z": 先验/编码器选的 z, "A_LLC": 解码后的关节目标}；环境吃 A_LLC（见 z_action_wrapper.py）
-        a = player.get_action(obs_dict, is_deterministic=True)
+        # rl_games 的 _preproc_obs 用 type(obs) is dict 判断：OrderedDict（env._get_observations 的返回）会走错分支
+        a = player.get_action(dict(obs_dict), is_deterministic=True)
         return a["A_LLC"] if isinstance(a, dict) else a
 
     @torch.no_grad()
@@ -142,7 +145,8 @@ MPPI_BLOCK = '''
                               token_repeat=args_cli.mppi_repeat, seed=0, elite_carry=args_cli.mppi_elite,
                               start_temperature=args_cli.mppi_start_temp, start_plans=args_cli.mppi_start_plans,
                               prior_temperature=args_cli.mppi_prior_temp,
-                              policy_samples=args_cli.mppi_policy_samples, policy_temperature=args_cli.mppi_policy_temp)
+                              policy_samples=args_cli.mppi_policy_samples, policy_temperature=args_cli.mppi_policy_temp,
+                              warm_frac=args_cli.mppi_warm_frac, warm_keep=args_cli.mppi_warm_keep)
     planner = mppi_mod.TokenMPPI(cfg, prior_logits, decode, K, device=dev,
                                  policy_logits=policy_logits if args_cli.mppi_policy_samples > 0 else None)
 
