@@ -16,7 +16,21 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parents[1]
 
 MPPI_ARGS = '''
-parser.add_argument("--mppi_mode", choices=["mppi", "prior", "policy", "fidelity"], default="mppi", help="mppi=我们的规划器；prior=只按先验采样；policy=他们的 PPO 高层策略（对照）；fidelity=快照/恢复保真度测试")
+parser.add_argument("--mppi_mode", choices=["mppi", "prior", "policy", "fidelity", "wp"], default="mppi", help="mppi=token 规划器；prior=只按先验采样；policy=他们的 PPO 高层策略（对照）；wp=航点规划（冻结 PPO 当司机）；fidelity=快照/恢复保真度测试")
+parser.add_argument("--wp_n", type=int, default=3, help="航点数")
+parser.add_argument("--wp_seg", type=int, default=25, help="每个航点执行步数（想象里）")
+parser.add_argument("--wp_exec", type=int, default=25, help="真实执行第一个航点多少步后重规划")
+parser.add_argument("--wp_iters", type=int, default=2)
+parser.add_argument("--wp_lam", type=float, default=1.0)
+parser.add_argument("--wp_rmin", type=float, default=0.4)
+parser.add_argument("--wp_rmax", type=float, default=1.5)
+parser.add_argument("--wp_theta", type=float, default=90.0)
+parser.add_argument("--wp_sigma_r", type=float, default=0.35)
+parser.add_argument("--wp_sigma_theta", type=float, default=35.0)
+parser.add_argument("--wp_elite", type=int, default=2)
+parser.add_argument("--nogo", type=float, nargs="*", default=[], help="禁区（规划时世界坐标）：x y r [x y r ...]；或 'mid r' 用 --nogo_mid")
+parser.add_argument("--nogo_mid", type=float, default=0.0, help=">0：每局在起点和目标的中点放一个该半径的禁区（PPO 直走必撞）")
+parser.add_argument("--nogo_weight", type=float, default=20.0)
 parser.add_argument("--mppi_steps", type=int, default=400)
 parser.add_argument("--mppi_horizon", type=int, default=30)
 parser.add_argument("--mppi_repeat", type=int, default=3)
@@ -64,6 +78,7 @@ MPPI_BLOCK = '''
     repro = Path(args_cli.chip_repro)
     mppi_mod = _load(repro / "chip/planner/mppi.py", "repro_mppi")
     world_mod = _load(repro / "chip/planner/release_world.py", "repro_release_world")
+    wp_mod = _load(repro / "chip/planner/waypoint_mppi.py", "repro_waypoint_mppi")
 
     player = runner.create_player()
     player.restore(resume_path)
@@ -115,8 +130,13 @@ MPPI_BLOCK = '''
                                  reach_bonus=args_cli.mppi_reach_bonus, dist_power=args_cli.mppi_dist_power,
                                  speed_cap=args_cli.mppi_speed_cap, speed_weight=args_cli.mppi_speed_weight,
                                  angvel_weight=args_cli.mppi_angvel, jacc_weight=args_cli.mppi_jacc,
-                                 height_weight=5.0 * args_cli.mppi_stab_scale, tilt_weight=2.0 * args_cli.mppi_stab_scale)
+                                 height_weight=5.0 * args_cli.mppi_stab_scale, tilt_weight=2.0 * args_cli.mppi_stab_scale,
+                                 nogo_xy=tuple(tuple(args_cli.nogo[i:i + 3]) for i in range(0, len(args_cli.nogo) - 2, 3)), nogo_weight=args_cli.nogo_weight)
     world = world_mod.ReleaseNavWorld(uenv, cost=nav_cost)
+    wp_cfg = wp_mod.WaypointConfig(num_waypoints=args_cli.wp_n, seg_steps=args_cli.wp_seg, exec_steps=args_cli.wp_exec, num_samples=uenv.num_envs,
+                                   iters=args_cli.wp_iters, lam=args_cli.wp_lam, r_min=args_cli.wp_rmin, r_max=args_cli.wp_rmax, theta_max_deg=args_cli.wp_theta,
+                                   sigma_r=args_cli.wp_sigma_r, sigma_theta_deg=args_cli.wp_sigma_theta, elite_carry=args_cli.wp_elite, seed=0)
+    wp_planner = wp_mod.WaypointMPPI(wp_cfg, policy_action, device=dev)
     cfg = mppi_mod.MPPIConfig(horizon=args_cli.mppi_horizon, num_samples=uenv.num_envs, iters=args_cli.mppi_iters,
                               lam=args_cli.mppi_lam, prior_weight=args_cli.mppi_prior_weight, top_k=args_cli.mppi_topk,
                               token_repeat=args_cli.mppi_repeat, seed=0, elite_carry=args_cli.mppi_elite,
@@ -171,12 +191,18 @@ MPPI_BLOCK = '''
         torch.manual_seed(args_cli.mppi_seed + ep); np.random.seed(args_cli.mppi_seed + ep)
         if ep > 0:
             env.reset()
-            planner.reset()
-            world._last_obs = None; world._dirty = True
+            planner.reset(); wp_planner.reset()
+            world._last_obs = None; world._dirty = True; world._true_goal_w = None
             world.observe(); world.take_snapshot()
+        if args_cli.nogo_mid > 0:
+            # 每局把禁区放在起点→目标连线的中点：PPO 径直走必定穿过
+            _g = world.goal_xy_w()[0]; _p = world._pelvis_xy()[0]; _m = 0.5 * (_g + _p)
+            world.cost.nogo_xy = ((float(_m[0]), float(_m[1]), args_cli.nogo_mid),)
+            print(f"[mppi] ep{ep} 禁区 中点 ({_m[0]:.2f}, {_m[1]:.2f}) r={args_cli.nogo_mid}", flush=True)
         log, tok, t0, info = [], None, time.time(), {}
         outcome = "timeout"
         src_count = {}
+        wp_cur, nogo_steps = None, 0
         rec_rp, rec_rq, rec_dq = [], [], []
         if rec is not None:
             rec.start_recording(f"{args_cli.mppi_mode}{args_cli.mppi_tag}-ep{ep}")
@@ -190,13 +216,23 @@ MPPI_BLOCK = '''
                     src_count[res.best_src] = src_count.get(res.best_src, 0) + 1
                     world.reset_to_snapshot(uenv.num_envs)   # 想象结束后副本停在想象终点：解码真实动作前必须先回到真实状态
                 action = decode({k: v[:1] for k, v in world.prop().items()}, tok[None])[0]
+            elif args_cli.mppi_mode == "wp":
+                if t % wp_cfg.exec_steps == 0:
+                    res = wp_planner.plan(world, world.goal_xy_w()); wp_cur = res.waypoint_w
+                    info = {"best": round(res.best_cost, 3), "ess": round(res.ess, 1), "src": res.best_src,
+                            "wp": [round(float(v), 2) for v in wp_cur]}
+                    src_count[res.best_src] = src_count.get(res.best_src, 0) + 1
+                r = world.real_step_toward(wp_cur, policy_action)
+                action = None
             elif args_cli.mppi_mode == "prior":
                 if t % cfg.token_repeat == 0:
                     tok = torch.distributions.Categorical(logits=prior_logits({k: v[:1] for k, v in obs.items()})).sample()[0]
                 action = decode({k: v[:1] for k, v in obs.items()}, tok[None])[0]
             else:
                 action = policy_action({k: v[:1] for k, v in obs.items()})[0]
-            r = world.real_step(action)
+            if action is not None:
+                r = world.real_step(action)
+            nogo_steps += int(r.get("nogo", False))
             if args_cli.mppi_record:
                 _d = uenv.robot.data
                 rec_rp.append((_d.root_pos_w[0] - uenv.scene.env_origins[0]).cpu().numpy())
@@ -218,13 +254,16 @@ MPPI_BLOCK = '''
             np.savez(_out / f"{args_cli.mppi_mode}{args_cli.mppi_tag}_s{args_cli.mppi_seed}_ep{ep}.npz",
                      fps=1.0 / world.dt, root_pos=np.stack(rec_rp), root_quat_wxyz=np.stack(rec_rq), joint_pos=np.stack(rec_dq),
                      joint_names=np.array(list(uenv.robot.data.joint_names)), goal_xy=world.goal_xy_w()[0].cpu().numpy(),
-                     outcome=outcome)
+                     nogo=np.array(list(world.cost.nogo_xy), dtype=float).reshape(-1, 3), outcome=outcome)
             print(f"[mppi] 录制 {len(rec_rp)} 帧 → {_out}", flush=True)
         sp = [e.get("speed", 0.0) for e in log]; ti = [e.get("tilt_deg", 0.0) for e in log]
         gait = {"max_speed": max(sp), "end_speed": sum(sp[-10:]) / max(1, len(sp[-10:])), "max_tilt_deg": max(ti), "mean_tilt_deg": sum(ti) / max(1, len(ti))}
         results.append({"episode": ep, "outcome": outcome, "time_s": log[-1]["t"], "start_dist": log[0]["dist"], "final_dist": log[-1]["dist"],
-                        "wall_s": round(time.time() - t0, 1), **gait, "best_src": src_count, "log": log})
+                        "wall_s": round(time.time() - t0, 1), **gait, "best_src": src_count, "nogo_steps": nogo_steps,
+                        "nogo": list(world.cost.nogo_xy), "log": log})
         src_str = (" 最优来源 " + "/".join(f"{k}{v}" for k, v in sorted(src_count.items()))) if src_count else ""
+        if world.cost.nogo_xy:
+            src_str += f" 闯禁区 {nogo_steps} 步"
         print(f"[mppi] ep{ep} 结果: {outcome} 用时 {log[-1]['t']:.2f}s 起点距 {log[0]['dist']:.2f} m 终点距 {log[-1]['dist']:.2f} m "
               f"| 峰速 {gait['max_speed']:.2f} 末速 {gait['end_speed']:.2f} m/s 倾角 max {gait['max_tilt_deg']:.0f}° 均 {gait['mean_tilt_deg']:.1f}°{src_str}（墙钟 {time.time() - t0:.0f}s）", flush=True)
 
@@ -234,10 +273,12 @@ MPPI_BLOCK = '''
                "mean_time_success_s": (sum(r["time_s"] for r in succ) / len(succ)) if succ else None,
                "mean_max_speed": sum(r["max_speed"] for r in results) / n, "mean_max_tilt_deg": sum(r["max_tilt_deg"] for r in results) / n,
                "mean_tilt_deg": sum(r["mean_tilt_deg"] for r in results) / n,
-               "mean_start_dist": sum(r["start_dist"] for r in results) / n}
+               "mean_start_dist": sum(r["start_dist"] for r in results) / n,
+               "nogo_violations": sum(r["nogo_steps"] > 0 for r in results)}
     print(f"[mppi] 汇总 {args_cli.mppi_mode}: 成功 {len(succ)}/{n}，摔倒 {summary['fell']}，超时 {summary['timeout']}，"
           f"成功局平均用时 {summary['mean_time_success_s'] if succ else float('nan'):.2f}s，平均起点距 {summary['mean_start_dist']:.2f} m，"
-          f"峰速均 {summary['mean_max_speed']:.2f} m/s，倾角 max 均 {summary['mean_max_tilt_deg']:.0f}° 全程均 {summary['mean_tilt_deg']:.1f}°", flush=True)
+          f"峰速均 {summary['mean_max_speed']:.2f} m/s，倾角 max 均 {summary['mean_max_tilt_deg']:.0f}° 全程均 {summary['mean_tilt_deg']:.1f}°"
+          + (f"，闯禁区局数 {summary['nogo_violations']}" if nav_cost.nogo_xy or args_cli.nogo_mid > 0 else ""), flush=True)
     out = Path(args_cli.mppi_out); out.mkdir(parents=True, exist_ok=True)
     name = f"{args_cli.mppi_mode}_S{uenv.num_envs}_H{args_cli.mppi_horizon}_R{args_cli.mppi_repeat}_N{n}{args_cli.mppi_tag}"
     (out / f"{name}.json").write_text(json.dumps({"args": vars(args_cli), "summary": summary, "episodes": results}, default=str))

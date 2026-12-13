@@ -92,6 +92,10 @@ class NavCost:
     speed_weight: float = 5.0
     angvel_weight: float = 0.0        # 躯干角速度范数 (rad/s) 的线性罚
     jacc_weight: float = 0.0          # 关节加速度均方（按 dt 差分）的罚，单位 rad/s²，内部 /1e3 归一
+    # 新任务约束（策略没训练过的）：禁区——以 (x, y) 为圆心、半径 radius 的圆柱（规划时世界坐标），进入重罚、靠近线性罚
+    nogo_xy: tuple = ()               # 空=无禁区；形如 ((x, y, radius), ...)
+    nogo_clearance: float = 0.3       # 圆外多少米内开始罚
+    nogo_weight: float = 20.0         # 进入禁区每步的罚
 
 
 class ReleaseNavWorld:
@@ -121,6 +125,7 @@ class ReleaseNavWorld:
         self._snap = None
         self._last_obs = None
         self._dirty = True            # 自上次 observe() 以来物理是否前进过（防止同一状态被推进历史缓冲两次）
+        self._true_goal_w = None      # 航点规划时记录真实目标（世界系，含 env_origin）；代价始终针对它
 
     # ---------------------------------------------------------- 观测 / 目标
     def observe(self) -> dict:
@@ -147,7 +152,33 @@ class ReleaseNavWorld:
             obs = self.env._get_observations()
             if "target_location" in obs:
                 print(f"[ReleaseNavWorld] obs.target_location[0] = {obs['target_location'][0].flatten()[:6].tolist()}", flush=True)
+        if self._true_goal_w is not None:
+            return (self._true_goal_w[None, :3].expand(self.S, -1) - self.env.scene.env_origins)[:, :2]
         return (getattr(task, self._goal_attr)[:, :3] - self.env.scene.env_origins)[:, :2]
+
+    # ---------------------------------------------------------- 航点规划用：改写喂给策略的目标
+    def pose_xy_yaw(self) -> torch.Tensor:
+        q = self.env.robot.data.root_quat_w
+        w, x, y, z = q.unbind(-1)
+        yaw = torch.atan2(2 * (x * y + w * z), 1 - 2 * (y * y + z * z))
+        return torch.cat([self._pelvis_xy(), yaw[:, None]], dim=-1)
+
+    def set_goal_override(self, xy_w: torch.Tensor | None) -> None:
+        """把任务的 target_pos_w（策略观测里的目标）改成 xy_w (S, 2)，None 恢复真实目标。代价函数不受影响（用 _true_goal_w）。"""
+        self.goal_xy_w()                                   # 确保 _goal_attr 已解析
+        task = self.env.task_manager.tasks[0]
+        tgt = getattr(task, self._goal_attr)
+        if self._true_goal_w is None:
+            self._true_goal_w = tgt[0].clone()
+        if xy_w is None:
+            tgt[:, :3] = self._true_goal_w[None, :3].expand(self.S, -1) - self.env.scene.env_origins[0] + self.env.scene.env_origins
+        else:
+            tgt[:, :2] = xy_w + self.env.scene.env_origins[:, :2]
+        # 观测里的目标变了。不能整个 _get_observations() 重算（它会把同一物理状态再推进一次历史缓冲），
+        # 只重算 target_location 这一个特征（它不碰历史），直接写进缓存的观测。
+        if self._last_obs is not None and not self._dirty:
+            feat = task._observation_manager.features["target_location"]
+            self._last_obs["target_location"] = feat.compute()
 
     # ---------------------------------------------------------- 物理推进（绕开 DirectRLEnv.step 的重置逻辑）
     def _physics_step(self, actions: torch.Tensor) -> None:
@@ -203,7 +234,19 @@ class ReleaseNavWorld:
         if c.jacc_weight > 0 and self._prev_jvel is not None:
             jacc = (self.env.robot.data.joint_vel - self._prev_jvel) / self.dt
             cost = cost + c.jacc_weight * jacc.pow(2).mean(-1) / 1e3
+        if c.nogo_xy:
+            p = self._pelvis_xy()
+            for (ox, oy, rad) in c.nogo_xy:
+                dd = (p - torch.tensor([ox, oy], device=p.device)).norm(dim=-1) - rad
+                cost = cost + c.nogo_weight * ((dd < 0).float() + (dd.clamp(0, c.nogo_clearance) - c.nogo_clearance).abs() / c.nogo_clearance)
         return cost
+
+    def nogo_violated(self) -> torch.Tensor:
+        p = self._pelvis_xy()
+        out = torch.zeros(self.S, dtype=torch.bool, device=p.device)
+        for (ox, oy, rad) in self.cost.nogo_xy:
+            out |= (p - torch.tensor([ox, oy], device=p.device)).norm(dim=-1) < rad
+        return out
 
     # ---------------------------------------------------------- 快照 / 恢复
     def take_snapshot(self) -> None:
@@ -261,4 +304,22 @@ class ReleaseNavWorld:
         dist = float((self.goal_xy_w()[0] - self._pelvis_xy()[0]).norm())
         d = self.env.robot.data
         return {"dist": dist, "fallen": bool(self._fallen()[0]), "height": float(d.root_pos_w[0, 2]),
-                "speed": float(d.root_lin_vel_w[0, :2].norm()), "tilt_deg": float(self._tilt_deg()[0])}
+                "speed": float(d.root_lin_vel_w[0, :2].norm()), "tilt_deg": float(self._tilt_deg()[0]),
+                "nogo": bool(self.nogo_violated()[0]) if self.cost.nogo_xy else False}
+
+    def real_step_toward(self, waypoint_xy_w: torch.Tensor, policy_action) -> dict:
+        """航点模式的真实步：所有副本的目标改成航点，策略出动作，前进一步。目标改写保留在快照里（下次 plan 会重设）。"""
+        if self._snap is not None:
+            self.reset_to_snapshot(self.S)
+        self.set_goal_override(waypoint_xy_w[None].expand(self.S, -1))
+        a = policy_action(self.observe())
+        self._prev_jvel = self.env.robot.data.joint_vel.clone()
+        self._physics_step(a)
+        self.observe()
+        self.take_snapshot()
+        r = {"dist": float((self.goal_xy_w()[0] - self._pelvis_xy()[0]).norm())}
+        d = self.env.robot.data
+        r.update({"fallen": bool(self._fallen()[0]), "height": float(d.root_pos_w[0, 2]),
+                  "speed": float(d.root_lin_vel_w[0, :2].norm()), "tilt_deg": float(self._tilt_deg()[0]),
+                  "nogo": bool(self.nogo_violated()[0]) if self.cost.nogo_xy else False})
+        return r
