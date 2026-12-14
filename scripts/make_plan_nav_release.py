@@ -31,6 +31,7 @@ parser.add_argument("--wp_elite", type=int, default=2)
 parser.add_argument("--nogo", type=float, nargs="*", default=[], help="禁区（规划时世界坐标）：x y r [x y r ...]；或 'mid r' 用 --nogo_mid")
 parser.add_argument("--nogo_mid", type=float, default=0.0, help=">0：每局在起点和目标的中点放一个该半径的禁区（PPO 直走必撞）")
 parser.add_argument("--nogo_weight", type=float, default=20.0)
+parser.add_argument("--nogo_geodesic", action="store_true", help="距离代价改用绕禁区的最短路径")
 parser.add_argument("--mppi_steps", type=int, default=400)
 parser.add_argument("--mppi_horizon", type=int, default=30)
 parser.add_argument("--mppi_repeat", type=int, default=3)
@@ -134,7 +135,7 @@ MPPI_BLOCK = '''
                                  speed_cap=args_cli.mppi_speed_cap, speed_weight=args_cli.mppi_speed_weight,
                                  angvel_weight=args_cli.mppi_angvel, jacc_weight=args_cli.mppi_jacc,
                                  height_weight=5.0 * args_cli.mppi_stab_scale, tilt_weight=2.0 * args_cli.mppi_stab_scale,
-                                 nogo_xy=tuple(tuple(args_cli.nogo[i:i + 3]) for i in range(0, len(args_cli.nogo) - 2, 3)), nogo_weight=args_cli.nogo_weight)
+                                 nogo_xy=tuple(tuple(args_cli.nogo[i:i + 3]) for i in range(0, len(args_cli.nogo) - 2, 3)), nogo_weight=args_cli.nogo_weight, nogo_geodesic=args_cli.nogo_geodesic)
     world = world_mod.ReleaseNavWorld(uenv, cost=nav_cost)
     wp_cfg = wp_mod.WaypointConfig(num_waypoints=args_cli.wp_n, seg_steps=args_cli.wp_seg, exec_steps=args_cli.wp_exec, num_samples=uenv.num_envs,
                                    iters=args_cli.wp_iters, lam=args_cli.wp_lam, r_min=args_cli.wp_rmin, r_max=args_cli.wp_rmax, theta_max_deg=args_cli.wp_theta,

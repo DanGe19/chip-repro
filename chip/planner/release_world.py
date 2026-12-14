@@ -14,6 +14,33 @@ from typing import Any
 
 import torch
 
+
+def geodesic_around_disk(p: torch.Tensor, g: torch.Tensor, c: torch.Tensor, R: float):
+    """平面上从 p 到 g、绕开圆盘 (圆心 c, 半径 R) 的最短路径长度，以及从 p 出发应走的方向。
+    p (S, 2)；g (S, 2) 或 (2,)；c (2,)。直线不穿过圆盘时 = 直线距离、方向指向 g；
+    穿过时 = 两段切线 + 圆弧，方向指向离目标同侧的切点。p 在圆内时按在圆周上处理。"""
+    g = g.expand_as(p)
+    seg = g - p
+    L2 = (seg * seg).sum(-1).clamp_min(1e-9)
+    tproj = (((c - p) * seg).sum(-1) / L2).clamp(0, 1)
+    closest = p + tproj[:, None] * seg
+    blocked = (closest - c).norm(dim=-1) < R
+    straight = seg.norm(dim=-1)
+    vp, vg = p - c, g - c
+    dp = vp.norm(dim=-1).clamp_min(R + 1e-4)
+    dg = vg.norm(dim=-1).clamp_min(R + 1e-4)
+    cos_th = ((vp * vg).sum(-1) / (vp.norm(dim=-1) * vg.norm(dim=-1)).clamp_min(1e-9)).clamp(-1, 1)
+    theta = torch.acos(cos_th)
+    ap, ag = torch.acos((R / dp).clamp(-1, 1)), torch.acos((R / dg).clamp(-1, 1))
+    geo = torch.sqrt(dp * dp - R * R) + torch.sqrt(dg * dg - R * R) + R * (theta - ap - ag).clamp_min(0)
+    dist = torch.where(blocked, geo, straight)
+    cross = vp[:, 0] * vg[:, 1] - vp[:, 1] * vg[:, 0]
+    side = torch.where(cross >= 0, torch.ones_like(cross), -torch.ones_like(cross))
+    ang = torch.atan2(vp[:, 1], vp[:, 0]) + side * ap
+    tangent = c + R * torch.stack([torch.cos(ang), torch.sin(ang)], -1)
+    direction = torch.where(blocked[:, None], tangent - p, seg)
+    return dist, direction
+
 SKIP_ATTRS = {"sim", "scene", "robot", "cfg", "viewport_camera_controller", "_window", "render_mode"}
 
 
@@ -96,6 +123,7 @@ class NavCost:
     nogo_xy: tuple = ()               # 空=无禁区；形如 ((x, y, radius), ...)
     nogo_clearance: float = 0.3       # 圆外多少米内开始罚
     nogo_weight: float = 20.0         # 进入禁区每步的罚
+    nogo_geodesic: bool = False       # True：距离/朝向代价改用"绕过第一个禁区（半径+clearance）的最短路径"，避免停在禁区旁的局部极小
 
 
 class ReleaseNavWorld:
@@ -205,10 +233,19 @@ class ReleaseNavWorld:
         d = self.env.robot.data
         return (d.root_pos_w[:, 2] < self.cost.fall_height) | (self._tilt_deg() > self.cost.fall_tilt_deg)
 
+    def _goal_dist_dir(self):
+        """(距离, 朝向用的方向向量)。开 nogo_geodesic 时按绕禁区的最短路径算。"""
+        c = self.cost
+        p, g = self._pelvis_xy(), self.goal_xy_w()
+        if c.nogo_geodesic and c.nogo_xy:
+            ox, oy, rad = c.nogo_xy[0]
+            return geodesic_around_disk(p, g, torch.tensor([ox, oy], device=p.device, dtype=p.dtype), rad + c.nogo_clearance)
+        delta = g - p
+        return delta.norm(dim=-1), delta
+
     def _stage_cost(self) -> torch.Tensor:
         c = self.cost
-        delta = self.goal_xy_w() - self._pelvis_xy()
-        dist = delta.norm(dim=-1)
+        dist, delta = self._goal_dist_dir()
         q = self.env.robot.data.root_quat_w
         w, x, y, z = q.unbind(-1)
         heading = torch.atan2(2 * (x * y + w * z), 1 - 2 * (y * y + z * z))
@@ -288,7 +325,7 @@ class ReleaseNavWorld:
         return self._stage_cost() * self.dt, self._fallen()
 
     def terminal_cost(self):
-        dist = (self.goal_xy_w() - self._pelvis_xy()).norm(dim=-1)
+        dist, _ = self._goal_dist_dir()
         return self.cost.terminal_scale * dist * self.dt
 
     # ---------------------------------------------------------- 真实步
