@@ -32,9 +32,9 @@ def load_model(xml: Path):
     return m, names
 
 
-def render_one(m, jnames, npz: Path, out_mp4: Path, label: str, w=640, h=480):
+def render_one(m, jnames, npz: Path, out_mp4: Path, label: str, w=640, h=480, stride=1):
     d = np.load(npz, allow_pickle=True)
-    fps = float(d["fps"]); rp = d["root_pos"]; rq = d["root_quat_wxyz"]; jp = d["joint_pos"]
+    fps = float(d["fps"]) / stride; rp = d["root_pos"]; rq = d["root_quat_wxyz"]; jp = d["joint_pos"]
     src = [str(x) for x in d["joint_names"]]; goal = d["goal_xy"]; outcome = str(d["outcome"])
     data = mujoco.MjData(m)
     qadr = {n: m.jnt_qposadr[j] for j, n in enumerate(jnames) if n}
@@ -49,7 +49,7 @@ def render_one(m, jnames, npz: Path, out_mp4: Path, label: str, w=640, h=480):
     ff = subprocess.Popen([FFMPEG, "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}",
                            "-r", f"{fps:g}", "-i", "-", "-vf", f"drawtext=text='{label}  {outcome}':x=10:y=10:fontsize=20:fontcolor=white:box=1:boxcolor=black@0.5",
                            "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "veryfast", str(out_mp4)], stdin=subprocess.PIPE)
-    for t in range(rp.shape[0]):
+    for t in range(0, rp.shape[0], stride):
         data.qpos[:3] = rp[t]; data.qpos[3:7] = rq[t]
         for i, a in cols:
             data.qpos[a] = jp[t, i]
@@ -64,6 +64,8 @@ def render_one(m, jnames, npz: Path, out_mp4: Path, label: str, w=640, h=480):
             mujoco.mjv_initGeom(sc.geoms[sc.ngeom], gtype, np.asarray(size, float), np.asarray(pos, float), mat.flatten(), np.asarray(rgba, np.float32))
             sc.ngeom += 1
         add(mujoco.mjtGeom.mjGEOM_CYLINDER, [0.3, 0.003, 0], [goal[0], goal[1], 0.003], [0.1, 0.8, 0.2, 0.5])
+        for (ox, oy, orr) in (d["nogo"] if "nogo" in d.files else []):
+            add(mujoco.mjtGeom.mjGEOM_CYLINDER, [orr, 0.4, 0], [ox, oy, 0.4], [0.9, 0.15, 0.1, 0.35])
         for p in path[::5]:
             add(mujoco.mjtGeom.mjGEOM_SPHERE, [0.02, 0, 0], [p[0], p[1], 0.02], [0.2, 0.4, 1.0, 0.8])
         ff.stdin.write(r.render().tobytes())
@@ -80,12 +82,13 @@ def main():
     ap.add_argument("--grid", nargs="+", default=None, help="2–4 个前缀，同一局拼成 2x2 网格（grid_s<seed>_ep<k>.mp4）")
     ap.add_argument("--eps", nargs="*", type=int, default=None, help="只处理这些局号")
     ap.add_argument("--seed", type=int, default=None, help="只处理这个种子")
+    ap.add_argument("--stride", type=int, default=1, help="隔几帧取一帧（CPU 渲染加速）")
     a = ap.parse_args()
     global FFMPEG
     FFMPEG = ffmpeg_bin()
     a.out.mkdir(parents=True, exist_ok=True)
     m, jn = load_model(a.xml)
-    labels = {"policy_rec": "PPO (trained)", "mppi_rec_combo": "Token MPPI combo (no training)",
+    labels = {"policy_ppoN": "PPO (no-go zone not seen)", "wp_wpN": "Waypoint MPPI + no-go cost", "wp_wp0": "Waypoint MPPI over frozen PPO", "policy_rec": "PPO (trained)", "mppi_rec_combo": "Token MPPI combo (no training)",
               "mppi_gaitA": "combo + speed cap (gaitA)", "mppi_gaitB": "gaitA + prior w0.1 (gaitB)", "mppi_gaitC": "gaitB + joint-accel (gaitC)",
               "mppi_mixP": "PPO-mixed proposals (mixP)", "mppi_narrow": "narrowed prior (narrow)"}
     want = set(a.grid or []) | set(a.pair or [])
@@ -99,7 +102,7 @@ def main():
         if a.eps is not None and (not mm or int(mm.group(2)) not in a.eps): continue
         mp4 = a.out / f"{stem}.mp4"
         if not mp4.exists():
-            render_one(m, jn, npz, mp4, labels.get(pre, pre))
+            render_one(m, jn, npz, mp4, labels.get(pre, pre), stride=a.stride)
             print("渲染:", mp4)
         done[stem] = mp4
     if a.pair:

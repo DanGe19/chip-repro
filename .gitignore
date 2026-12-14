@@ -56,3 +56,4 @@ Miniconda3-*.sh
 *.tar.gz
 *.zip
 *.dmg
+records_tmp/

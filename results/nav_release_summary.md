@@ -71,3 +71,16 @@ Per-episode narrowR: S 3.6 · T 1.60 · S 4.1 · T 1.66 · S 5.0 · F 5.0 · S 5
 Per-episode mixPcap: S 2.8 · T 1.94 · S 7.1 · T 1.36 · T 1.14 · T 1.98 · T 2.12 · S 4.6 · S 3.2 · T 0.85.
 
 Conclusion after 11 planner settings: token-level search on this task trades success against gait; no setting reaches PPO on both. Next: change the search level — plan waypoints fed to the frozen goal-conditioned PPO (see AGENTS.md).
+
+## Waypoint planning over the frozen PPO (13 Dec, seed 100, 10 eps each)
+
+The planner samples 3 waypoints (polar, 0.4–1.5 m, ±90° in the heading frame, one per 0.5 s), feeds each to the authors' goal-conditioned navigation PPO as its goal, rolls out 1.5 s in Isaac, scores against the *true* goal; S=128, 2 rounds, replans every 0.5 s. Copy 0 is always the straight-to-goal plan.
+
+| config | success | fell | entered no-go zone | mean time (succ.) | peak speed | tilt max/mean |
+|---|---|---|---|---|---|---|
+| PPO alone (ref, empty room) | 10/10 | 0 | – | 2.73 s | 1.23 | 9° / 4.9° |
+| **wp0** = waypoint planner, empty room | **10/10** | **0** | – | **2.60 s** | 1.39 | 11° / ~4° |
+| ppoN = PPO alone + no-go zone (r=0.5 m at the start–goal midpoint) | 10/10 | 0 | **10/10** (48–54 steps ≈ 1 s inside, every episode) | 2.73 s | 1.23 | 9° / 4.9° |
+| wpN = waypoint planner + same zone + no-go cost | 4/10 | 0 | **0/10** | 6.50 s | 1.21 | 11° / 4.0° |
+
+Reading: (1) steering the frozen PPO through waypoints costs nothing on the original task (wp0 = PPO; the straight plan wins most re-plans, which is expected in an empty room). (2) The PPO cannot see the zone and walks through it every time. (3) The planner never enters the zone (min clearance +0.13 to +0.28 m) and keeps PPO's gait. Successes detour ~1.1 m laterally. The 6 failures *start* the detour — 0.74–1.31 m sideways — then stay beside the zone with 0.03–0.43 m of progress toward the goal: a local minimum — finishing the detour means walking parallel to the goal direction, which does not reduce straight-line distance within the 1.5 s horizon, and the clearance band (0.3 m) penalises the edge. PPO alone: ~1 s inside the zone per episode (48–54 steps; ep3 grazes, 15 steps; ep9 119 steps). Fix candidates: a cost-to-go that accounts for the zone (path length around the circle instead of straight-line distance), a longer horizon / more waypoints, and a softer clearance term.
