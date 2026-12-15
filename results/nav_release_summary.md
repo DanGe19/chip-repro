@@ -84,3 +84,15 @@ The planner samples 3 waypoints (polar, 0.4–1.5 m, ±90° in the heading frame
 | wpN = waypoint planner + same zone + no-go cost | 4/10 | 0 | **0/10** | 6.50 s | 1.21 | 11° / 4.0° |
 
 Reading: (1) steering the frozen PPO through waypoints costs nothing on the original task (wp0 = PPO; the straight plan wins most re-plans, which is expected in an empty room). (2) The PPO cannot see the zone and walks through it every time. (3) The planner never enters the zone (min clearance +0.13 to +0.28 m) and keeps PPO's gait. Successes detour ~1.1 m laterally. The 6 failures *start* the detour — 0.74–1.31 m sideways — then stay beside the zone with 0.03–0.43 m of progress toward the goal: a local minimum — finishing the detour means walking parallel to the goal direction, which does not reduce straight-line distance within the 1.5 s horizon, and the clearance band (0.3 m) penalises the edge. PPO alone: ~1 s inside the zone per episode (48–54 steps; ep3 grazes, 15 steps; ep9 119 steps). Fix candidates: a cost-to-go that accounts for the zone (path length around the circle instead of straight-line distance), a longer horizon / more waypoints, and a softer clearance term.
+
+## Round 14 Dec night (seed 100, 10 eps each) — `scripts/pod_eval_next.sh`
+
+| config | success | fell | other | mean time (succ.) | peak speed | tilt max/mean |
+|---|---|---|---|---|---|---|
+| **warmL** = narrow + warm start (75 % of copies = best plan + per-token 20 % resample) + long tokens (hold 8 steps, H=40 → 5 tokens, 0.8 s) | **10/10** | **0** | – | 3.75 s | 1.61 (range 1.23–2.07) | 12° / 4.2° |
+| warm = same warm start, short tokens (hold 3, H=30) | 5/10 | 2 | 3 timeouts | 4.81 s | 1.46 | 23° / 5.6° |
+| wpG = waypoint planner + no-go zone + geodesic (detour-aware) cost | 6/10 | 0 | **0 zone entries**; 4 timeouts | 5.69 s | 1.22 | 11° / 4.0° |
+
+warmL per episode (time, peak speed, tilt max/mean, executed-plan source): 2.40 s 1.69 17°/5.1° prior4/warm12 · 5.08 s 1.23 12°/4.2° prior12/warm20 · 2.86 s 1.34 8°/2.1° · 7.24 s 1.38 11°/3.7° · 3.08 s 1.66 10°/4.0° · 3.96 s 2.07 16°/5.6° · 2.46 s 1.50 8°/3.3° · 5.52 s 1.62 10°/4.1° · 3.00 s 2.01 13°/4.0° · 1.86 s 1.61 15°/6.0°. Wall clock 110–520 s per episode (faster than all earlier token settings).
+
+Reading: **first zero-training token-planner setting to match PPO's success rate (10/10, no falls)**; torso tilt comparable to PPO (mean 4.2° vs 4.9°), but peak speed is higher than PPO's (1.61 vs 1.23 m/s mean; two episodes reach 2.0 m/s) — check videos. The warm start alone (short tokens) does not do it; the combination with fewer, longer tokens does. Single seed only: must be re-checked on seeds 200/300 (combo went 8/10 → 5/10 across seeds). wpG vs wpN: success 4→6/10, entries still 0; ep0 and ep2 (stalled beside the zone before) now detour and arrive; remaining timeouts end 0.86–2.18 m short.

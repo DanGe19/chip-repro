@@ -88,7 +88,7 @@ def main():
     FFMPEG = ffmpeg_bin()
     a.out.mkdir(parents=True, exist_ok=True)
     m, jn = load_model(a.xml)
-    labels = {"policy_ppoN": "PPO (no-go zone not seen)", "wp_wpN": "Waypoint MPPI + no-go cost", "wp_wp0": "Waypoint MPPI over frozen PPO", "policy_rec": "PPO (trained)", "mppi_rec_combo": "Token MPPI combo (no training)",
+    labels = {"mppi_warmL": "Token MPPI + warm start (warmL, no training)", "wp_wpG": "Waypoint MPPI + detour cost (wpG)", "mppi_rec_combo": "Token MPPI combo (no training)", "mppi_narrow": "Token MPPI narrow (no training)", "policy_ppoN": "PPO (no-go zone not seen)", "wp_wpN": "Waypoint MPPI + no-go cost", "wp_wp0": "Waypoint MPPI over frozen PPO", "policy_rec": "PPO (trained)", "mppi_rec_combo": "Token MPPI combo (no training)",
               "mppi_gaitA": "combo + speed cap (gaitA)", "mppi_gaitB": "gaitA + prior w0.1 (gaitB)", "mppi_gaitC": "gaitB + joint-accel (gaitC)",
               "mppi_mixP": "PPO-mixed proposals (mixP)", "mppi_narrow": "narrowed prior (narrow)"}
     want = set(a.grid or []) | set(a.pair or [])
