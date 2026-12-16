@@ -41,6 +41,38 @@ def geodesic_around_disk(p: torch.Tensor, g: torch.Tensor, c: torch.Tensor, R: f
     direction = torch.where(blocked[:, None], tangent - p, seg)
     return dist, direction
 
+def geodesic_point(p, g, c, R: float, L: float):
+    """沿"绕开圆盘 (c, R) 的最短路径"从 p 走 L 米后的点，以及该点到 g 剩余的路径长度。
+    p, g, c 为长度 2 的序列/张量（单点）。直线不被挡时沿直线走。用于两层结合：上层几何路径给出前方的"胡萝卜"点。"""
+    import math
+    px, py = float(p[0]), float(p[1]); gx, gy = float(g[0]), float(g[1]); cx, cy = float(c[0]), float(c[1])
+    sx, sy = gx - px, gy - py; L2 = max(sx * sx + sy * sy, 1e-9)
+    t = min(max(((cx - px) * sx + (cy - py) * sy) / L2, 0.0), 1.0)
+    blocked = math.hypot(px + t * sx - cx, py + t * sy - cy) < R
+    straight = math.sqrt(L2)
+    if not blocked:
+        if L >= straight: return (gx, gy), 0.0
+        return (px + sx / straight * L, py + sy / straight * L), straight - L
+    vpx, vpy, vgx, vgy = px - cx, py - cy, gx - cx, gy - cy
+    dp, dg = max(math.hypot(vpx, vpy), R + 1e-4), max(math.hypot(vgx, vgy), R + 1e-4)
+    th = math.acos(max(-1.0, min(1.0, (vpx * vgx + vpy * vgy) / (math.hypot(vpx, vpy) * math.hypot(vgx, vgy) + 1e-9))))
+    ap, ag = math.acos(min(1.0, R / dp)), math.acos(min(1.0, R / dg))
+    side = 1.0 if vpx * vgy - vpy * vgx >= 0 else -1.0
+    a1 = math.atan2(vpy, vpx) + side * ap                     # 第一个切点的角度
+    arc = max(th - ap - ag, 0.0)
+    l1, l3 = math.sqrt(max(dp * dp - R * R, 0.0)), math.sqrt(max(dg * dg - R * R, 0.0))
+    total = l1 + R * arc + l3
+    t1 = (cx + R * math.cos(a1), cy + R * math.sin(a1))
+    if L <= l1:
+        f = L / max(l1, 1e-9); return (px + f * (t1[0] - px), py + f * (t1[1] - py)), total - L
+    if L <= l1 + R * arc:
+        a = a1 + side * (L - l1) / R; return (cx + R * math.cos(a), cy + R * math.sin(a)), total - L
+    a2 = a1 + side * arc; t2 = (cx + R * math.cos(a2), cy + R * math.sin(a2))
+    rem = L - l1 - R * arc
+    if rem >= l3: return (gx, gy), 0.0
+    f = rem / max(l3, 1e-9); return (t2[0] + f * (gx - t2[0]), t2[1] + f * (gy - t2[1])), total - L
+
+
 SKIP_ATTRS = {"sim", "scene", "robot", "cfg", "viewport_camera_controller", "_window", "render_mode"}
 
 
@@ -123,6 +155,8 @@ class NavCost:
     nogo_xy: tuple = ()               # 空=无禁区；形如 ((x, y, radius), ...)
     nogo_clearance: float = 0.3       # 圆外多少米内开始罚
     nogo_weight: float = 20.0         # 进入禁区每步的罚
+    nogo_geo_margin: float = 0.0      # 绕行路径的圆再放大多少米（让路径离开禁区外的罚分带）
+    carrot_lookahead: float = 0.0     # >0：两层结合——每次规划时沿绕行最短路径取前方这么远的点作临时目标（规划内固定）
     nogo_geodesic: bool = False       # True：距离/朝向代价改用"绕过第一个禁区（半径+clearance）的最短路径"，避免停在禁区旁的局部极小
 
 
@@ -237,11 +271,28 @@ class ReleaseNavWorld:
         """(距离, 朝向用的方向向量)。开 nogo_geodesic 时按绕禁区的最短路径算。"""
         c = self.cost
         p, g = self._pelvis_xy(), self.goal_xy_w()
+        if getattr(self, "_carrot", None) is not None:
+            cx, cy, rest = self._carrot
+            delta = torch.tensor([cx, cy], device=p.device, dtype=p.dtype) - p
+            return delta.norm(dim=-1) + rest, delta
         if c.nogo_geodesic and c.nogo_xy:
             ox, oy, rad = c.nogo_xy[0]
-            return geodesic_around_disk(p, g, torch.tensor([ox, oy], device=p.device, dtype=p.dtype), rad + c.nogo_clearance)
+            return geodesic_around_disk(p, g, torch.tensor([ox, oy], device=p.device, dtype=p.dtype), rad + c.nogo_clearance + c.nogo_geo_margin)
         delta = g - p
         return delta.norm(dim=-1), delta
+
+    def update_carrot(self) -> None:
+        """两层结合的上层：用真实机器人位置沿绕行最短路径取前方 carrot_lookahead 米的点。规划前调用。"""
+        c = self.cost
+        if c.carrot_lookahead <= 0:
+            self._carrot = None; return
+        p, g = self._pelvis_xy()[0], self.goal_xy_w()[0]
+        if c.nogo_xy:
+            ox, oy, rad = c.nogo_xy[0]
+            pt, rest = geodesic_point(p, g, (ox, oy), rad + c.nogo_clearance + c.nogo_geo_margin, c.carrot_lookahead)
+        else:
+            pt, rest = geodesic_point(p, g, (1e6, 1e6), 0.0, c.carrot_lookahead)
+        self._carrot = (pt[0], pt[1], rest)
 
     def _stage_cost(self) -> torch.Tensor:
         c = self.cost

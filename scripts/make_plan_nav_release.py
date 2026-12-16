@@ -32,6 +32,8 @@ parser.add_argument("--nogo", type=float, nargs="*", default=[], help="禁区（
 parser.add_argument("--nogo_mid", type=float, default=0.0, help=">0：每局在起点和目标的中点放一个该半径的禁区（PPO 直走必撞）")
 parser.add_argument("--nogo_weight", type=float, default=20.0)
 parser.add_argument("--nogo_geodesic", action="store_true", help="距离代价改用绕禁区的最短路径")
+parser.add_argument("--nogo_geo_margin", type=float, default=0.0, help="绕行路径的圆额外放大（米）")
+parser.add_argument("--carrot", type=float, default=0.0, help=">0：两层结合，token 规划追沿绕行路径前方这么远（米）的临时目标")
 parser.add_argument("--mppi_steps", type=int, default=400)
 parser.add_argument("--mppi_horizon", type=int, default=30)
 parser.add_argument("--mppi_repeat", type=int, default=3)
@@ -135,7 +137,7 @@ MPPI_BLOCK = '''
                                  speed_cap=args_cli.mppi_speed_cap, speed_weight=args_cli.mppi_speed_weight,
                                  angvel_weight=args_cli.mppi_angvel, jacc_weight=args_cli.mppi_jacc,
                                  height_weight=5.0 * args_cli.mppi_stab_scale, tilt_weight=2.0 * args_cli.mppi_stab_scale,
-                                 nogo_xy=tuple(tuple(args_cli.nogo[i:i + 3]) for i in range(0, len(args_cli.nogo) - 2, 3)), nogo_weight=args_cli.nogo_weight, nogo_geodesic=args_cli.nogo_geodesic)
+                                 nogo_xy=tuple(tuple(args_cli.nogo[i:i + 3]) for i in range(0, len(args_cli.nogo) - 2, 3)), nogo_weight=args_cli.nogo_weight, nogo_geodesic=args_cli.nogo_geodesic, nogo_geo_margin=args_cli.nogo_geo_margin, carrot_lookahead=args_cli.carrot)
     world = world_mod.ReleaseNavWorld(uenv, cost=nav_cost)
     wp_cfg = wp_mod.WaypointConfig(num_waypoints=args_cli.wp_n, seg_steps=args_cli.wp_seg, exec_steps=args_cli.wp_exec, num_samples=uenv.num_envs,
                                    iters=args_cli.wp_iters, lam=args_cli.wp_lam, r_min=args_cli.wp_rmin, r_max=args_cli.wp_rmax, theta_max_deg=args_cli.wp_theta,
@@ -216,8 +218,11 @@ MPPI_BLOCK = '''
             obs = world.prop()
             if args_cli.mppi_mode == "mppi":
                 if t % cfg.token_repeat == 0:
+                    world.update_carrot()
                     res = planner.plan(world); tok = res.token
                     info = {"best": round(res.best_cost, 3), "ess": round(res.ess, 1), "src": res.best_src}
+                    if getattr(world, "_carrot", None) is not None:
+                        info["carrot"] = [round(v, 2) for v in world._carrot]
                     src_count[res.best_src] = src_count.get(res.best_src, 0) + 1
                     world.reset_to_snapshot(uenv.num_envs)   # 想象结束后副本停在想象终点：解码真实动作前必须先回到真实状态
                 action = decode({k: v[:1] for k, v in world.prop().items()}, tok[None])[0]
