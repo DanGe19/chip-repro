@@ -31,6 +31,7 @@ Same configs on new goal sets (seeds 200, 300). Success / falls / timeouts per 1
 | MPPI baseline | 5 / 2 / 3 | 4 / 3 / 3 | not run | 9/20 |
 | combo (elite 2 + in-radius bonus + 2 rounds) | 8 / 0 / 2 | 5 / 2 / 3 | 3/7 done (stopped for budget) | 13/20 + 3/7 |
 | combo + start-up temperature 2.0 (first 10 plans) | — | 4 / 2 / 4 | — | 4/10 |
+| **warmL** (warm start + long tokens, zero training; 15 Dec) | 10 / 0 / 0 | 8 / 0 / 2 | 9 / 0 / 1 | **27/30 (90%), 0 falls** |
 
 Notes: PPO is not perfect on new goal sets either (90% over three seeds). The 8/10 of the combo on seed 100 was partly luck; on seed 200 it is one success above the baseline.
 Raising the prior temperature at start-up did not help (4/10 vs 5/10 on seed 200): it gets some robots moving but also admits unstable tokens, turning stalls into falls. Dropped.
@@ -95,4 +96,4 @@ Reading: (1) steering the frozen PPO through waypoints costs nothing on the orig
 
 warmL per episode (time, peak speed, tilt max/mean, executed-plan source): 2.40 s 1.69 17°/5.1° prior4/warm12 · 5.08 s 1.23 12°/4.2° prior12/warm20 · 2.86 s 1.34 8°/2.1° · 7.24 s 1.38 11°/3.7° · 3.08 s 1.66 10°/4.0° · 3.96 s 2.07 16°/5.6° · 2.46 s 1.50 8°/3.3° · 5.52 s 1.62 10°/4.1° · 3.00 s 2.01 13°/4.0° · 1.86 s 1.61 15°/6.0°. Wall clock 110–520 s per episode (faster than all earlier token settings).
 
-Reading: **first zero-training token-planner setting to match PPO's success rate (10/10, no falls)**; torso tilt comparable to PPO (mean 4.2° vs 4.9°), but peak speed is higher than PPO's (1.61 vs 1.23 m/s mean; two episodes reach 2.0 m/s) — check videos. The warm start alone (short tokens) does not do it; the combination with fewer, longer tokens does. Single seed only: must be re-checked on seeds 200/300 (combo went 8/10 → 5/10 across seeds). wpG vs wpN: success 4→6/10, entries still 0; ep0 and ep2 (stalled beside the zone before) now detour and arrive; remaining timeouts end 0.86–2.18 m short.
+Reading: **first zero-training token-planner setting to match PPO's success rate (10/10, no falls)**; torso tilt comparable to PPO (mean 4.2° vs 4.9°), but peak speed is higher than PPO's (1.61 vs 1.23 m/s mean; two episodes reach 2.0 m/s) — check videos. The warm start alone (short tokens) does not do it; the combination with fewer, longer tokens does. **Re-checked 15 Dec on seeds 200/300: 8/10 and 9/10, 0 falls → 27/30 over three seeds, identical to PPO's 27/30.** Seed 200: 3.30 s mean, peak 1.43 m/s, tilt max 11°/mean 4.2°; timeouts ep4 (1.2 m short) and ep9 (1.7 m). Seed 300: 3.64 s, peak 1.67 m/s, tilt max 18°/mean 4.9°; timeout ep4 (0.9 m). wpG vs wpN: success 4→6/10, entries still 0; ep0 and ep2 (stalled beside the zone before) now detour and arrive; remaining timeouts end 0.86–2.18 m short.
