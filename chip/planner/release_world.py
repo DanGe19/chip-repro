@@ -385,6 +385,7 @@ class ReleaseNavWorld:
             action = action[None].expand(self.S, -1)
         if self._snap is not None:
             self.reset_to_snapshot(self.S)
+        self._apply_pending_push()
         self._prev_jvel = self.env.robot.data.joint_vel.clone()
         self._physics_step(action)
         self.observe()                      # 先把新状态推进历史缓冲，再存快照
@@ -395,11 +396,26 @@ class ReleaseNavWorld:
                 "speed": float(d.root_lin_vel_w[0, :2].norm()), "tilt_deg": float(self._tilt_deg()[0]),
                 "nogo": bool(self.nogo_violated()[0]) if self.cost.nogo_xy else False}
 
+    def _apply_pending_push(self) -> None:
+        """抗干扰测试：在真实步之前给机器人骨盆加一个突然的水平速度（所有副本同样加，因为它们都代表同一个真实机器人）。
+        规划器事先不知道这一推。"""
+        dv = getattr(self, "_pending_push", None)
+        if dv is None:
+            return
+        self._pending_push = None
+        r = self.env.robot
+        vel = r.data.root_lin_vel_w.clone(); ang = r.data.root_ang_vel_w.clone()
+        vel[:, 0] += float(dv[0]); vel[:, 1] += float(dv[1])
+        v6 = torch.cat([vel, ang], dim=-1)
+        fn = getattr(r, "write_root_com_velocity_to_sim", None) or getattr(r, "write_root_velocity_to_sim")
+        fn(v6)
+
     def real_step_toward(self, waypoint_xy_w: torch.Tensor, policy_action) -> dict:
         """航点模式的真实步：所有副本的目标改成航点，策略出动作，前进一步。目标改写保留在快照里（下次 plan 会重设）。"""
         if self._snap is not None:
             self.reset_to_snapshot(self.S)
         self.set_goal_override(waypoint_xy_w[None].expand(self.S, -1))
+        self._apply_pending_push()
         a = policy_action(self.observe())
         self._prev_jvel = self.env.robot.data.joint_vel.clone()
         self._physics_step(a)

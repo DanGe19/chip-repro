@@ -33,6 +33,9 @@ parser.add_argument("--nogo_mid", type=float, default=0.0, help=">0：每局在�
 parser.add_argument("--nogo_weight", type=float, default=20.0)
 parser.add_argument("--nogo_geodesic", action="store_true", help="距离代价改用绕禁区的最短路径")
 parser.add_argument("--nogo_geo_margin", type=float, default=0.0, help="绕行路径的圆额外放大（米）")
+parser.add_argument("--push_speed", type=float, default=0.0, help=">0：抗干扰测试，每隔 --push_every 秒给骨盆加一个这么大的水平速度（m/s），方向随机")
+parser.add_argument("--push_every", type=float, default=1.2)
+parser.add_argument("--push_start", type=float, default=0.8)
 parser.add_argument("--carrot", type=float, default=0.0, help=">0：两层结合，token 规划追沿绕行路径前方这么远（米）的临时目标")
 parser.add_argument("--mppi_steps", type=int, default=400)
 parser.add_argument("--mppi_horizon", type=int, default=30)
@@ -214,7 +217,15 @@ MPPI_BLOCK = '''
         if rec is not None:
             rec.start_recording(f"{args_cli.mppi_mode}{args_cli.mppi_tag}-ep{ep}")
             rec._capture_frame()
+        push_rng = np.random.RandomState(1000 + args_cli.mppi_seed + ep)   # 同一局所有方法受到相同的推
+        n_push = 0
         for t in range(args_cli.mppi_steps):
+            if args_cli.push_speed > 0:
+                _ts = t * world.dt - args_cli.push_start
+                if _ts >= -1e-9 and abs(_ts / args_cli.push_every - round(_ts / args_cli.push_every)) * args_cli.push_every < world.dt / 2:
+                    _a = push_rng.uniform(0, 2 * np.pi)
+                    world._pending_push = (args_cli.push_speed * np.cos(_a), args_cli.push_speed * np.sin(_a))
+                    n_push += 1
             obs = world.prop()
             if args_cli.mppi_mode == "mppi":
                 if t % cfg.token_repeat == 0:
@@ -269,7 +280,7 @@ MPPI_BLOCK = '''
         sp = [e.get("speed", 0.0) for e in log]; ti = [e.get("tilt_deg", 0.0) for e in log]
         gait = {"max_speed": max(sp), "end_speed": sum(sp[-10:]) / max(1, len(sp[-10:])), "max_tilt_deg": max(ti), "mean_tilt_deg": sum(ti) / max(1, len(ti))}
         results.append({"episode": ep, "outcome": outcome, "time_s": log[-1]["t"], "start_dist": log[0]["dist"], "final_dist": log[-1]["dist"],
-                        "wall_s": round(time.time() - t0, 1), **gait, "best_src": src_count, "nogo_steps": nogo_steps,
+                        "wall_s": round(time.time() - t0, 1), **gait, "best_src": src_count, "nogo_steps": nogo_steps, "pushes": n_push,
                         "nogo": list(world.cost.nogo_xy), "log": log})
         src_str = (" 最优来源 " + "/".join(f"{k}{v}" for k, v in sorted(src_count.items()))) if src_count else ""
         if world.cost.nogo_xy:
