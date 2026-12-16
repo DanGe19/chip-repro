@@ -97,3 +97,14 @@ Reading: (1) steering the frozen PPO through waypoints costs nothing on the orig
 warmL per episode (time, peak speed, tilt max/mean, executed-plan source): 2.40 s 1.69 17°/5.1° prior4/warm12 · 5.08 s 1.23 12°/4.2° prior12/warm20 · 2.86 s 1.34 8°/2.1° · 7.24 s 1.38 11°/3.7° · 3.08 s 1.66 10°/4.0° · 3.96 s 2.07 16°/5.6° · 2.46 s 1.50 8°/3.3° · 5.52 s 1.62 10°/4.1° · 3.00 s 2.01 13°/4.0° · 1.86 s 1.61 15°/6.0°. Wall clock 110–520 s per episode (faster than all earlier token settings).
 
 Reading: **first zero-training token-planner setting to match PPO's success rate (10/10, no falls)**; torso tilt comparable to PPO (mean 4.2° vs 4.9°), but peak speed is higher than PPO's (1.61 vs 1.23 m/s mean; two episodes reach 2.0 m/s) — check videos. The warm start alone (short tokens) does not do it; the combination with fewer, longer tokens does. **Re-checked 15 Dec on seeds 200/300: 8/10 and 9/10, 0 falls → 27/30 over three seeds, identical to PPO's 27/30.** Seed 200: 3.30 s mean, peak 1.43 m/s, tilt max 11°/mean 4.2°; timeouts ep4 (1.2 m short) and ep9 (1.7 m). Seed 300: 3.64 s, peak 1.67 m/s, tilt max 18°/mean 4.9°; timeout ep4 (0.9 m). wpG vs wpN: success 4→6/10, entries still 0; ep0 and ep2 (stalled beside the zone before) now detour and arrive; remaining timeouts end 0.86–2.18 m short.
+
+
+## Round 3 remainder (run 15 Dec, read 16 Dec; seed 100, 10 episodes)
+
+| setting | success | falls | zone entries | notes |
+|---|---|---|---|---|
+| warmL, S=64 | 9/10 | 0 | – | mean 3.09 s; ep3 timeout 1.38 m short |
+| warmL, S=32 | 9/10 | 0 | – | mean 3.88 s; ep3 timeout 1.29 m short; ep9 7.50 s |
+| warmL + no-go zone (r 0.5, midpoint) + geodesic cost | 0/10 | 0 | 0 | all timeouts, end 0.97–2.21 m from goal, closed only 0.1–1.4 m; min clearance to zone edge +0.20–0.31 m (sits at the clearance margin) |
+
+Reading: warm start makes the token planner sample-efficient (S=32 keeps 9/10, ≈4× less compute). With the no-go zone, the token level fails completely where the waypoint level (wpG, same cost) gets 6/10 — the clearest search-level result so far: tie on the original task, command level wins on a new constraint. Hypothesis: 0.8 s token horizon + prior without a "walk sideways around something" mode; waypoint level only chooses direction over 1.5 s and the policy handles locomotion. Possible test: warmL + nogo with longer horizon (H=80) or more iterations.

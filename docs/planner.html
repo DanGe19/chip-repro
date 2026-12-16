@@ -33,6 +33,11 @@
   .box p, .box ul { margin:6px 0; }
   tr.hl td { background:#f2f7ee; }
   ul.refs li { margin:4px 0; }
+  ol.tried { max-width:860px; padding-left:22px; }
+  ol.tried li { margin:6px 0; }
+  #navnogo3, #navsamp { grid-template-columns:1fr; }
+  #navnogo3 video, #navsamp video { aspect-ratio:4/1; }
+  p.vids { background:#fafafa; border-left:3px solid #ccd; padding:6px 12px; font-size:14px; color:#444; }
 </style>
 </head>
 <body>
@@ -46,7 +51,7 @@
     <p><b>Short answer so far.</b></p>
     <ul>
       <li><b>Searching over tokens, with no training at all, now matches the trained policy:</b> 27 / 30 goals reached over three goal sets with zero falls, exactly PPO's 27 / 30. This took two changes (warm start + longer tokens); the first eleven settings we tried topped out around 5–8 / 10 and either lunged or stalled.</li>
-      <li><b>Searching over waypoints for the frozen PPO</b> keeps the trained gait and adds a constraint the policy cannot see (a no-go zone): 0 / 10 entries vs. 10 / 10 for PPO alone, at 6 / 10 success so far.</li>
+      <li><b>Searching over waypoints for the frozen PPO</b> keeps the trained gait and adds a constraint the policy cannot see (a no-go zone): 0 / 10 entries vs. 10 / 10 for PPO alone, at 6 / 10 success so far. The token planner given the same zone avoids it too but gets stuck every time (0 / 10).</li>
       <li>Our contribution is the <b>same-system comparison of two search levels</b> (tokens vs. commands to a frozen policy) and the diagnosis of why token search fails and what fixes it.</li>
     </ul>
   </div>
@@ -61,6 +66,7 @@
       <tr><td>Token MPPI, first version</td><td>no</td><td class="num">5 / 10</td><td class="num">4 / 10</td><td>—</td><td class="num">9 / 20</td><td class="num">5</td></tr>
       <tr><td>Token MPPI, best tuned cost ("combo")</td><td>no</td><td class="num">8 / 10</td><td class="num">5 / 10</td><td>(3 / 7, stopped)</td><td class="num">13 / 20</td><td class="num">2</td></tr>
       <tr class="hl"><td><b>Token MPPI + warm start + long tokens ("warmL")</b></td><td><b>no</b></td><td class="num"><b>10 / 10</b></td><td class="num"><b>8 / 10</b></td><td class="num"><b>9 / 10</b></td><td class="num"><b>27 / 30</b></td><td class="num"><b>0</b></td></tr>
+      <tr><td>warmL with 64 / 32 copies instead of 128</td><td>no</td><td class="num">9 / 10, 9 / 10</td><td>—</td><td>—</td><td>—</td><td class="num">0</td></tr>
       <tr><td>Waypoint MPPI over the frozen PPO ("wp0")</td><td>uses the trained policy</td><td class="num">10 / 10</td><td>—</td><td>—</td><td>—</td><td class="num">0</td></tr>
     </tbody>
   </table>
@@ -77,29 +83,63 @@
   <p class="note">Code: <code>chip/planner/mppi.py</code> (token planner), <code>chip/planner/waypoint_mppi.py</code>, <code>chip/planner/release_world.py</code> (wraps the authors' Isaac Lab environment: snapshot/restore of ~135 per-copy tensors including actuator delay buffers; all copies share one scene). Tested on a 2-D toy world (<code>tests/</code>).</p>
 
   <h2>1 · First version and tuning the search <span class="tag">5–8 Dec</span></h2>
-  <p>The first planner reached 5 / 10 goals where sampling the prior alone never does. Tuning the search itself helped: keeping the 2 best plans from the previous step ("elite carry-over"), a bonus for being inside the goal radius, and a second refinement round each removed one failure mode. Together ("combo") they gave 8 / 10 with no falls — but only 5 / 10 on a second goal set, so part of that was luck.</p>
+  <p>Goal of this step: get a token planner that works at all, then make the search itself better (without touching the cost).</p>
+  <ol class="tried">
+    <li><b>First version.</b> 128 copies, each samples a token sequence from the prior; scored on distance/heading to the goal, falls and posture. → <b>5 / 10</b>, 2 falls. Sampling the prior alone gives 0 / 10, so the search is doing real work.</li>
+    <li><b>Keep the best plans from the previous step ("elite carry-over").</b> Re-use the top plans instead of throwing them away at each re-plan. With 8 kept: 3 / 10 (faster when it works, but the old "stand still" plans keep winning at the start). With 2 kept: better (see 4).</li>
+    <li><b>Bonus for being inside the goal circle.</b> Without it the robot often stopped just outside the 0.3 m success radius. Elite 8 + bonus: 4 / 10; elite 2 + bonus: <b>7 / 10</b>.</li>
+    <li><b>A second refinement round</b> (re-sample around the first round's best plans; 3× compute). Removes most falls: elite 8 + 2 rounds 6 / 10.</li>
+    <li><b>"combo" = elite 2 + bonus + 2 rounds.</b> → <b>8 / 10, 0 falls</b>. But on a second goal set (seed 200) it drops to 5 / 10, so part of the 8 / 10 was luck.</li>
+    <li><b>Higher prior temperature at start-up</b> (to break start-up stalls). → 4 / 10 on seed 200; some stalls became falls. Dropped.</li>
+  </ol>
+  <p class="vids"><b>Videos in this section</b> (episodes 0, 1, 2): left = trained PPO, right = combo, same start and goal. Episode 0: both arrive, but combo lunges in at 1.9 m/s. Episode 1: combo never gets going. Episode 2: both arrive, combo leaning forward. These videos are what started Section 2.</p>
   <div class="grid" id="nav"></div>
 
   <h2>2 · The planner lunges; gait costs make it stall <span class="tag">10–12 Dec</span></h2>
-  <p>The videos showed what the table did not: combo's "successes" are lunges, not walks — up to 1.9 m/s with the torso pitched forward (PPO walks at 0.8 m/s). Adding gait terms to the cost (speed cap, angular-velocity, joint-acceleration penalties, stronger prior weight) traded lunging for stalling: each extra term lowered success (3 → 2 → 1 / 10) and falls did not go away. Our reading: the prior has no goal input, so its proposals rarely contain "walk steadily to the goal"; the cost can only choose between the bad options it is offered.</p>
+  <p>Problem: combo's "successes" are lunges, not walks — up to 1.9 m/s with the torso pitched forward (PPO walks at about 0.8 m/s). First idea: punish bad gait in the cost.</p>
+  <ol class="tried">
+    <li><b>gaitA = combo + speed cap 1.0 m/s + angular-velocity penalty.</b> The episodes that succeed now walk like PPO, but others stall 0.2–1 m short. → <b>3 / 10</b>, 2 falls.</li>
+    <li><b>gaitB = gaitA + 10× stronger prior weight</b> (prefer tokens the prior finds natural). → <b>2 / 10</b>, 2 falls.</li>
+    <li><b>gaitC = gaitB + joint-acceleration penalty.</b> → <b>1 / 10</b>, 1 fall.</li>
+  </ol>
+  <p><b>What we learned:</b> every extra gait term made the robot move less, and falls did not go away. The prior has no goal input, so the candidates it proposes rarely contain "walk steadily to the goal". The cost can only pick among the options it is given: lunge or stall. → Next, change the <i>candidates</i>, not the cost (Section 3).</p>
+  <p class="vids"><b>Videos in this section.</b> First three (episodes 0–2), 2×2 grid: <b>top-left</b> PPO, <b>top-right</b> combo, <b>bottom-left</b> gaitA, <b>bottom-right</b> mixP (the first try from Section 3, shown here because it ran the same day). Last three (episodes 0–2), side by side: <b>gaitA | gaitB | gaitC</b> — watch the robot move less from left to right.</p>
   <div class="grid" id="navgrid"></div>
 
   <h2>3 · Changing what gets proposed <span class="tag">12–13 Dec</span></h2>
-  <p>If the proposals are the problem, change the proposals. <b>mixP</b> lets the trained PPO policy propose a quarter of the candidates — but the planner still picked the prior's lunging plans 90 % of the time, because over a 0.6 s horizon lunging reduces distance faster. <b>narrow</b> samples only the prior's 8 most likely tokens: the best gait so far (no falls, tilt 5°) but 5 / 10, with three robots stopping 0.35–0.5 m short. Variants of both (narrowR, mixPcap) moved the trade-off around without breaking it. After eleven settings: on this task, token search traded success for gait and back.</p>
+  <p>Idea: if the prior's candidates are the problem, give the planner better candidates.</p>
+  <ol class="tried">
+    <li><b>mixP: let the trained PPO policy propose 32 of the 128 candidates.</b> → <b>5 / 10</b>, 2 falls. The planner still chose the prior's lunging plans over 90 % of the time: over a 0.6 s look-ahead, lunging reduces distance faster than walking, so the cost prefers it.</li>
+    <li><b>narrow: sample only from the prior's 8 most likely tokens</b> (and make the choice less random: temperature 0.7). → <b>5 / 10, 0 falls</b>, and the best gait so far (tilt 5°, peak 1.4 m/s). But three robots stop 0.35–0.5 m from the goal.</li>
+    <li><b>narrowR = narrow + double the goal-circle bonus.</b> → <b>6 / 10</b>: two near-goal stops fixed, but one episode now lunges and falls.</li>
+    <li><b>mixPcap = mixP + speed cap.</b> → <b>4 / 10, 0 falls</b>, the cleanest gait of all; now PPO's candidates get picked up to 12 of 20 times, but half the episodes end 1–2 m short.</li>
+  </ol>
+  <p><b>What we learned:</b> after eleven settings, token search kept trading success for gait and back; none matched PPO on both. → Two new directions: improve the <i>search</i> itself (Section 4), or search at a different level (Section 5).</p>
+  <p class="vids"><b>Videos in this section.</b> First three (episodes 0–2), 2×2 grid: <b>top-left</b> PPO, <b>top-right</b> narrow, <b>bottom-left</b> narrowR, <b>bottom-right</b> mixPcap. The other five are episodes where these three differ, side by side: <b>narrow | narrowR | mixPcap</b>.</p>
   <div class="grid" id="navround2"></div>
 
   <h2>4 · Warm start + long tokens: matching PPO without training <span class="tag">14–16 Dec</span></h2>
-  <p>Sampling-based MPC for legged robots (e.g. whole-body MPPI on quadrupeds) gets away with ~30 samples because each candidate is the <i>previous best plan plus small noise</i>, not a fresh draw. We built the discrete version of that and combined it with fewer, longer decisions:</p>
-  <ul>
-    <li><b>Warm start:</b> 75 % of the copies start from the current best token sequence, and each of its tokens is re-drawn from the prior with probability 0.2. The rest are fresh prior samples, so the planner can still change its mind.</li>
-    <li><b>Long tokens:</b> each token is held for 8 control steps instead of 3, so a 0.8 s plan is 5 decisions instead of 10 — a smaller search space where good plans survive from one re-plan to the next.</li>
-  </ul>
-  <p>Together: <b>10 / 10, 8 / 10 and 9 / 10 on three goal sets, zero falls — 27 / 30, identical to PPO.</b> Either change alone is not enough: warm start with short tokens gives 5 / 10 with 2 falls. This is the first zero-training setting that did not collapse on a new goal set.</p>
+  <p>Idea borrowed from sampling-based MPC on legged robots (whole-body MPPI on the Go1 quadruped and similar work): they need only ~30 samples because each candidate is <i>the previous best plan plus a little noise</i>, not a fresh random draw. Our planner drew every candidate fresh each time, so a good plan found at one step was mostly lost at the next. This section is still pure token search — no waypoints, no PPO.</p>
+  <ol class="tried">
+    <li><b>warm: warm start only.</b> 75 % of the copies start from the current best token sequence, and each token is re-drawn from the prior with probability 0.2 (the discrete version of "plus a little noise"); the other 25 % are fresh samples so the planner can still change its mind. → <b>5 / 10</b>, 2 falls. Not enough on its own.</li>
+    <li><b>warmL: warm start + long tokens.</b> Each token is held for 8 control steps instead of 3, so a 0.8 s plan is 5 decisions instead of 10 — a much smaller search space in which a good plan can survive from one step to the next. → <b>10 / 10, 0 falls</b>.</li>
+    <li><b>warmL on two new goal sets</b> (to rule out luck, which is what sank combo). → <b>8 / 10 and 9 / 10, 0 falls: 27 / 30 in total, the same as PPO.</b></li>
+    <li><b>warmL with fewer copies.</b> 64 copies: <b>9 / 10</b> (mean 3.1 s); 32 copies: <b>9 / 10</b> (mean 3.9 s); both 0 falls. Both miss the same hard episode (episode 3, 2.5 m away), which took 7.2 s even with 128 copies. A quarter of the compute costs one episode in ten.</li>
+  </ol>
+  <p><b>Still not as good as PPO:</b> peak speed is higher (about 1.6 vs 1.2 m/s; two episodes reach 2 m/s), and computing a plan takes about 50× longer than real time with 128 copies.</p>
+  <p class="vids"><b>Videos in this section.</b> First three (episodes 0–2), 2×2 grid: <b>top-left</b> PPO, <b>top-right</b> combo (best of Section 1), <b>bottom-left</b> narrow (best gait of Section 3), <b>bottom-right</b> warmL. Next two (episodes 5, 8): <b>narrow | warmL</b>, the episodes where warmL is fastest. Last three (episodes 3, 6, 9): <b>warmL with 128 | 64 | 32 copies</b>.</p>
   <div class="grid" id="navwarm"></div>
-  <p class="note" id="round3-note"><b>Still being analysed (run 15 Dec):</b> warmL with the no-go zone below (token level vs. waypoint level on the same constraint), and warmL with only 64 / 32 copies instead of 128 (how much compute it really needs). Results and videos will be added here.</p>
+  <div class="grid" id="navsamp"></div>
 
-  <h2>5 · Waypoint level: a constraint the policy was never trained for <span class="tag">13–15 Dec</span></h2>
-  <p>Here the planner samples three intermediate goal points (0.4–1.5 m ahead, one every 0.5 s), feeds each to CHIP's trained navigation policy as if it were the goal, simulates 1.5 s, and scores against the real goal plus any new cost. Copy 0 always means "go straight to the goal", so on the original task the planner can never do worse than the policy. We add a <b>no-go zone</b> (radius 0.5 m) on the straight line from start to goal. It exists only in the cost (drawn in red), not in the simulator, and the policy cannot see it.</p>
+  <h2>5 · Waypoint level: a constraint the policy was never trained for <span class="tag">13–16 Dec</span></h2>
+  <p>A different level of search. The planner picks three intermediate goal points (0.4–1.5 m ahead, one every 0.5 s) and hands each to CHIP's trained navigation policy as if it were the goal. The policy does the walking; the planner only decides where to steer. One copy always means "go straight to the goal", so on the original task it can never do worse than the policy. To test something the policy was never trained for, we add a <b>no-go zone</b> (radius 0.5 m) on the straight line from start to goal. It exists only in the cost (red disc in the videos), not in the simulator, and the policy cannot see it.</p>
+  <ol class="tried">
+    <li><b>wp0: waypoint planner, empty room.</b> → <b>10 / 10</b>, 2.6 s, same gait as PPO. Steering the policy costs nothing.</li>
+    <li><b>PPO alone with the zone.</b> → 10 / 10 reach the goal, but <b>all 10 walk through the zone</b>.</li>
+    <li><b>wpN: waypoint planner + zone cost.</b> → <b>0 / 10 entries, 4 / 10 success.</b> In the six failures the robot steps sideways and then stays beside the zone: finishing the detour means walking parallel to the goal for a while, which does not reduce straight-line distance within 1.5 s.</li>
+    <li><b>wpG: measure distance around the zone</b> (shortest path: two tangent lines and an arc) instead of a straight line. → <b>0 / 10 entries, 6 / 10 success</b>; two of the stuck episodes now finish the detour.</li>
+    <li><b>Same zone and cost, token level (warmL).</b> → 0 / 10 entries but <b>0 / 10 success</b>: every robot avoids the zone and then stalls just outside its safety margin, closing only 0.1–1.4 m of the distance in 8 s.</li>
+  </ol>
   <table>
 <thead><tr><th>Setting (10 episodes, seed 100)</th><th>Success</th><th>Falls</th><th>Entered the no-go zone</th><th>Mean time</th></tr></thead>
 <tbody>
@@ -108,8 +148,11 @@
 <tr><td>PPO alone + no-go zone (r = 0.5 m, on the straight line to the goal)</td><td>10 / 10</td><td>0</td><td><b>10 / 10</b></td><td>2.7 s</td></tr>
 <tr><td>Waypoint MPPI + no-go zone cost</td><td>4 / 10</td><td>0</td><td><b>0 / 10</b></td><td>6.5 s</td></tr>
 <tr><td><b>Waypoint MPPI + no-go zone + detour-aware cost</b> (distance measured around the zone) <span class="tag">15 Dec</span></td><td><b>6 / 10</b></td><td>0</td><td><b>0 / 10</b></td><td>5.7 s</td></tr>
+<tr><td>Token MPPI warmL + no-go zone + detour-aware cost (same constraint, token level) <span class="tag">16 Dec</span></td><td>0 / 10</td><td>0</td><td>0 / 10</td><td>—</td></tr>
 </tbody></table>
-  <p class="note">With a straight-line distance cost, 6 of 10 robots step aside and then stay beside the zone: finishing the detour means walking parallel to the goal for a while, which does not reduce straight-line distance within the 1.5 s horizon. Measuring distance as the shortest path <i>around</i> the zone (two tangents and an arc) fixes two of those stalls; the remaining failures still end 0.9–2.2 m short.</p>
+  <p><b>What we learned:</b> on the original task the two levels tie (warmL and wp0 both match PPO); on a new constraint the waypoint level clearly wins (6 / 10 vs 0 / 10). Our reading: at the token level the planner has to work out both <i>where</i> to go and <i>how</i> to walk there within 0.8 s, and an unfamiliar sidestep rarely pays off that quickly; at the waypoint level the policy already knows how to walk in any direction, so the planner only chooses the direction.</p>
+  <p class="vids"><b>Videos in this section.</b> First four (episodes 0, 3, 5, 9), three panels: <b>PPO | waypoint planner (wpG) | token planner (warmL)</b>, all with the same zone. Next three (episodes 0, 2, 6): <b>PPO | wpG</b>. Then six episodes of <b>PPO | wpN</b> (the version before the detour-aware cost; episodes 0 and 2 show the robot stuck beside the zone). Last three: <b>PPO | wp0</b> in the empty room.</p>
+  <div class="grid" id="navnogo3"></div>
   <div class="grid" id="navwp"></div>
 
   <h2>All settings tried (seed 100)</h2>
@@ -152,7 +195,7 @@
   <h2>Caveats and next steps</h2>
   <ul>
     <li>One scene, short paths (1.8–2.8 m); 30 episodes per headline number.</li>
-    <li>Offline: ~50× slower than real time at S = 128. The S = 64 / 32 runs will show how far this can come down.</li>
+    <li>Offline: ~50× slower than real time at S = 128; 32 copies keep 9 / 10, so roughly 4× less compute is possible without a large loss.</li>
     <li>Videos are MuJoCo replays of the logged states (Isaac cannot render on our cloud machine); the scanned room is not drawn.</li>
     <li>Next: obstacles that exist in the simulator (not just in the cost), a crouch-at-goal task, and walking to an object then manipulating it with the released loco-manipulation checkpoint.</li>
   </ul>
@@ -203,12 +246,23 @@ const NAVWP = [
   {file:"nav/waypoint/empty_s100_ep1.mp4", cap:"<b>Empty room, episode 1.</b> 2.3 s vs 2.4 s."},
   {file:"nav/waypoint/empty_s100_ep2.mp4", cap:"<b>Empty room, episode 2.</b> 2.0 s vs 2.1 s."},
 ];
+const NAVSAMP = [
+  {file:"nav/round3/samp_s100_ep3.mp4", cap:"<b>Episode 3, 128 | 64 | 32 copies.</b> The hardest goal (2.5 m away). With 128 copies warmL arrives in 7.2 s; with 64 and 32 copies it times out 1.4 m and 1.3 m short."},
+  {file:"nav/round3/samp_s100_ep6.mp4", cap:"<b>Episode 6.</b> All three arrive: 128 copies in 2.5 s, 64 in 1.9 s, 32 in 2.9 s."},
+  {file:"nav/round3/samp_s100_ep9.mp4", cap:"<b>Episode 9.</b> All three arrive: 1.9 s, 4.6 s and 7.5 s — fewer copies, slower but still within the 8 s budget."},
+];
+const NAVNOGO3 = [
+  {file:"nav/round3/nogo3_s100_ep0.mp4", cap:"<b>No-go zone, episode 0: PPO | waypoint planner | token planner.</b> PPO walks through the zone (2.6 s); the waypoint planner detours and arrives in 7.3 s; the token planner stays clear of the zone but ends 2.0 m from the goal."},
+  {file:"nav/round3/nogo3_s100_ep3.mp4", cap:"<b>Episode 3.</b> PPO grazes the zone; the waypoint planner detours wide and arrives in 3.9 s; the token planner closes only 0.5 m in 8 s."},
+  {file:"nav/round3/nogo3_s100_ep5.mp4", cap:"<b>Episode 5.</b> Longest start distance (2.8 m). Waypoint planner arrives in 7.8 s; the token planner closes 1.4 m, the most of its ten episodes, but still stops 1.4 m short."},
+  {file:"nav/round3/nogo3_s100_ep9.mp4", cap:"<b>Episode 9.</b> Here the waypoint planner fails (ends 1.7 m away) and the token planner gets closest (1.0 m short) — neither completes the detour."},
+];
 function fill(id, items){
   const g = document.getElementById(id);
   if (!items.length) { g.innerHTML = '<p class="note">(coming soon)</p>'; return; }
   g.innerHTML = items.map(v => `<figure><video src="videos/${v.file}" controls muted loop playsinline preload="metadata"></video><figcaption>${v.cap}</figcaption></figure>`).join("");
 }
-fill("nav", NAV); fill("navgrid", NAVGRID); fill("navround2", NAVROUND2); fill("navwarm", NAVWARM); fill("navwp", NAVWP);
+fill("nav", NAV); fill("navgrid", NAVGRID); fill("navround2", NAVROUND2); fill("navwarm", NAVWARM); fill("navwp", NAVWP); fill("navsamp", NAVSAMP); fill("navnogo3", NAVNOGO3);
 </script>
 </body>
 </html>
