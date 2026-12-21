@@ -16,7 +16,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parents[1]
 
 MPPI_ARGS = '''
-parser.add_argument("--mppi_mode", choices=["mppi", "prior", "policy", "fidelity", "wp"], default="mppi", help="mppi=token 规划器；prior=只按先验采样；policy=他们的 PPO 高层策略（对照）；wp=航点规划（冻结 PPO 当司机）；fidelity=快照/恢复保真度测试")
+parser.add_argument("--mppi_mode", choices=["mppi", "prior", "policy", "fidelity", "wp", "scan"], default="mppi", help="mppi=token 规划器；prior=只按先验采样；policy=他们的 PPO 高层策略（对照）；wp=航点规划（冻结 PPO 当司机）；fidelity=快照/恢复保真度测试")
 parser.add_argument("--wp_n", type=int, default=3, help="航点数")
 parser.add_argument("--wp_seg", type=int, default=25, help="每个航点执行步数（想象里）")
 parser.add_argument("--wp_exec", type=int, default=25, help="真实执行第一个航点多少步后重规划")
@@ -73,7 +73,7 @@ parser.add_argument("--chip_repro", type=str, default="/data/chip-repro", help="
 
 MPPI_BLOCK = '''
     # ====================== MPPI over the released prior (chip-repro) ======================
-    import importlib.util, json, sys, time
+    import importlib.util, json, os, sys, time
     import torch
     import numpy as np
 
@@ -195,6 +195,32 @@ MPPI_BLOCK = '''
         if rec is not None:
             rec.episode_trigger = None   # 由我们按 episode 手动开关，避免 reset() 另起一个文件
         print(f"[mppi] 录像包装器: {type(rec).__name__ if rec else '未找到'}", flush=True)
+
+    if args_cli.mppi_mode == "scan":
+        # 技能库扫描：副本 i 从同一个站立状态连续执行 token i（num_envs 应为 1024），记录骨盆高度轨迹、倾角、是否摔倒。
+        # 回答"技能库里有没有蹲姿/低姿态 token"，为 crouch-at-goal 任务做可行性判断。约 1 分钟。
+        world.observe(); world.take_snapshot(); world.reset_to_snapshot(uenv.num_envs)
+        toks = torch.arange(uenv.num_envs, device=dev) % K
+        hs, tilts, fallen = [], [], torch.zeros(uenv.num_envs, dtype=torch.bool, device=dev)
+        with torch.no_grad():
+            for t in range(args_cli.mppi_steps):
+                act = decode(world.prop(), toks)
+                world._physics_step(act); world.observe()
+                d = uenv.robot.data
+                hs.append(d.root_pos_w[:, 2].clone()); tilts.append(world._tilt_deg().clone()); fallen |= world._fallen()
+        H = torch.stack(hs, 1).cpu().numpy(); T = torch.stack(tilts, 1).cpu().numpy(); F = fallen.cpu().numpy()
+        out = {"token": toks.cpu().tolist(), "h_min": H.min(1).tolist(), "h_end": H[:, -1].tolist(), "h_mean_last": H[:, -10:].mean(1).tolist(),
+               "tilt_max": T.max(1).tolist(), "tilt_end": T[:, -1].tolist(), "fallen": F.tolist(), "steps": args_cli.mppi_steps}
+        pth = f"/data/inspect/nav_release/token_scan{args_cli.mppi_tag}.json"; os.makedirs(os.path.dirname(pth), exist_ok=True)
+        json.dump(out, open(pth, "w"))
+        ok = ~F; he = H[:, -1]
+        print(f"[scan] {uenv.num_envs} tokens × {args_cli.mppi_steps} steps: 摔倒 {int(F.sum())}；未摔倒者末段骨盆高度 "
+              f"<0.45: {int(((he < 0.45) & ok).sum())}, 0.45–0.55: {int(((he >= 0.45) & (he < 0.55) & ok).sum())}, "
+              f"0.55–0.65: {int(((he >= 0.55) & (he < 0.65) & ok).sum())}, ≥0.65: {int(((he >= 0.65) & ok).sum())}", flush=True)
+        low = np.argsort(np.where(ok, he, 9.0))[:15]
+        print("[scan] 最矮且未摔的 token:", [(int(toks[i]), round(float(he[i]), 3), round(float(T[i, -1]), 1)) for i in low], flush=True)
+        print(f"[scan] → {pth}", flush=True)
+        env.close(); return
 
     results = []
     for ep in range(args_cli.mppi_episodes):
