@@ -35,8 +35,8 @@
   ul.refs li { margin:4px 0; }
   ol.tried { max-width:860px; padding-left:22px; }
   ol.tried li { margin:6px 0; }
-  #navnogo3, #navsamp { grid-template-columns:1fr; }
-  #navnogo3 video, #navsamp video { aspect-ratio:4/1; }
+  #navnogo3, #navsamp, #navcarrot { grid-template-columns:1fr; }
+  #navnogo3 video, #navsamp video, #navcarrot video { aspect-ratio:4/1; }
   p.vids { background:#fafafa; border-left:3px solid #ccd; padding:6px 12px; font-size:14px; color:#444; }
 </style>
 </head>
@@ -44,7 +44,7 @@
 <main>
   <p class="back"><a href="index.html">← CHIP reproduction (data, Stage I, Stage II)</a></p>
   <h1>Planning instead of training: sampling-based search on top of CHIP</h1>
-  <p class="sub">Unitree G1, scene navigation in Isaac Lab, authors' released CHIP checkpoint. Work from 5 to 16 December 2026. Last updated: <span id="date">2026-12-16</span>.</p>
+  <p class="sub">Unitree G1, scene navigation in Isaac Lab, authors' released CHIP checkpoint. Work from 5 to 22 December 2026. Last updated: <span id="date">2026-12-22</span>.</p>
 
   <div class="box">
     <p><b>Question.</b> CHIP's third stage trains a high-level PPO policy that picks motion tokens from a frozen skill codebook. Can a planner that searches at test time, with no task training, do the same job — and then handle constraints the policy was never trained for?</p>
@@ -52,6 +52,7 @@
     <ul>
       <li><b>Searching over tokens, with no training at all, now matches the trained policy:</b> 27 / 30 goals reached over three goal sets with zero falls, exactly PPO's 27 / 30. This took two changes (warm start + longer tokens); the first eleven settings we tried topped out around 5–8 / 10 and either lunged or stalled.</li>
       <li><b>Searching over waypoints for the frozen PPO</b> keeps the trained gait and adds a constraint the policy cannot see (a no-go zone): 0 / 10 entries vs. 10 / 10 for PPO alone, at 6 / 10 success so far. The token planner given the same zone avoids it too but gets stuck every time (0 / 10).</li>
+      <li><b>But it is not yet robust (22 Dec):</b> under random pushes warmL reaches 7 / 10 with 2 falls where PPO reaches 9 / 10 with 1 fall; adding gait costs makes it walk cleanly but stall (4 / 10); and giving it a geometric detour path only lifts the no-go task from 0 / 10 to 2 / 10. The gap to PPO is in stability and in sideways motion, not in success rate on the plain task.</li>
       <li>Our contribution is the <b>same-system comparison of two search levels</b> (tokens vs. commands to a frozen policy) and the diagnosis of why token search fails and what fixes it.</li>
     </ul>
   </div>
@@ -139,6 +140,7 @@
     <li><b>wpN: waypoint planner + zone cost.</b> → <b>0 / 10 entries, 4 / 10 success.</b> In the six failures the robot steps sideways and then stays beside the zone: finishing the detour means walking parallel to the goal for a while, which does not reduce straight-line distance within 1.5 s.</li>
     <li><b>wpG: measure distance around the zone</b> (shortest path: two tangent lines and an arc) instead of a straight line. → <b>0 / 10 entries, 6 / 10 success</b>; two of the stuck episodes now finish the detour.</li>
     <li><b>Same zone and cost, token level (warmL).</b> → 0 / 10 entries but <b>0 / 10 success</b>: every robot avoids the zone and then stalls just outside its safety margin, closing only 0.1–1.4 m of the distance in 8 s.</li>
+    <li><b>Two levels, both zero-training (22 Dec):</b> a geometric shortest path around the zone (two tangents and an arc) supplies a "carrot" point 1 m ahead; the token planner only has to reach the carrot. → <b>2 / 10</b>, 0 falls, 0 entries. Better than 0 / 10, but 8 robots still end 1.3–2.6 m from the goal. So "not knowing where to go" was only part of the problem: the prior rarely proposes the sideways steps the detour needs, and walking around something is slow for this planner (the two successes took 6.3 and 7.0 s).</li>
   </ol>
   <table>
 <thead><tr><th>Setting (10 episodes, seed 100)</th><th>Success</th><th>Falls</th><th>Entered the no-go zone</th><th>Mean time</th></tr></thead>
@@ -149,11 +151,25 @@
 <tr><td>Waypoint MPPI + no-go zone cost</td><td>4 / 10</td><td>0</td><td><b>0 / 10</b></td><td>6.5 s</td></tr>
 <tr><td><b>Waypoint MPPI + no-go zone + detour-aware cost</b> (distance measured around the zone) <span class="tag">15 Dec</span></td><td><b>6 / 10</b></td><td>0</td><td><b>0 / 10</b></td><td>5.7 s</td></tr>
 <tr><td>Token MPPI warmL + no-go zone + detour-aware cost (same constraint, token level) <span class="tag">16 Dec</span></td><td>0 / 10</td><td>0</td><td>0 / 10</td><td>—</td></tr>
+<tr><td>Geometric detour path + token MPPI warmL (both levels zero-training) <span class="tag">22 Dec</span></td><td>2 / 10</td><td>0</td><td>0 / 10</td><td>6.7 s</td></tr>
 </tbody></table>
   <p><b>What we learned:</b> on the original task the two levels tie (warmL and wp0 both match PPO); on a new constraint the waypoint level clearly wins (6 / 10 vs 0 / 10). Our reading: at the token level the planner has to work out both <i>where</i> to go and <i>how</i> to walk there within 0.8 s, and an unfamiliar sidestep rarely pays off that quickly; at the waypoint level the policy already knows how to walk in any direction, so the planner only chooses the direction.</p>
-  <p class="vids"><b>Videos in this section.</b> First four (episodes 0, 3, 5, 9), three panels: <b>PPO | waypoint planner (wpG) | token planner (warmL)</b>, all with the same zone. Next three (episodes 0, 2, 6): <b>PPO | wpG</b>. Then six episodes of <b>PPO | wpN</b> (the version before the detour-aware cost; episodes 0 and 2 show the robot stuck beside the zone). Last three: <b>PPO | wp0</b> in the empty room.</p>
+  <p class="vids"><b>Videos in this section.</b> First three (episodes 0, 5, 9), three panels: <b>waypoint planner (wpG) | token planner (warmL) | geometric path + token planner</b>, all with the zone; episodes 0 and 9 are the two the combined planner solves. Next four (episodes 0, 3, 5, 9), three panels: <b>PPO | waypoint planner (wpG) | token planner (warmL)</b>, all with the same zone. Next three (episodes 0, 2, 6): <b>PPO | wpG</b>. Then six episodes of <b>PPO | wpN</b> (the version before the detour-aware cost; episodes 0 and 2 show the robot stuck beside the zone). Last three: <b>PPO | wp0</b> in the empty room.</p>
+  <div class="grid" id="navcarrot"></div>
   <div class="grid" id="navnogo3"></div>
   <div class="grid" id="navwp"></div>
+
+  <h2>6 · Is it stable? Pushes, gait costs, and what the codebook can do <span class="tag">22 Dec</span></h2>
+  <p>warmL matches PPO's success rate, but the videos show a faster, less steady gait. Three tests of how far that matters, all seed 100, 10 episodes.</p>
+  <ol class="tried">
+    <li><b>Random pushes.</b> From 0.8 s on, every 1.2 s the pelvis gets a sudden 0.8 m/s velocity in a random direction; both methods get exactly the same pushes in each episode. <b>PPO: 9 / 10, 1 fall</b> (episode 0, 2.8 s in). <b>warmL: 7 / 10, 2 falls</b> (episodes 4 and 9, within 1–2 s of a push) and one timeout 0.8 m short. warmL is less robust, and its peak speed under pushes is higher (1.9 vs 1.5 m/s on average).</li>
+    <li><b>Gait costs on top of the warm start</b> (speed cap 1.2 m/s, angular-velocity penalty). → <b>4 / 10, 0 falls</b>; peak speed 1.04 m/s and mean tilt 4.1°, i.e. the gait is now PPO-like, but 6 episodes stall 0.3–1.7 m short (one stops exactly at the 0.30 m edge of the goal radius). The same trade-off as in Section 2, at a better operating point: a stronger search lets the cost buy a clean gait, but it still cannot buy a clean gait <i>and</i> the goal.</li>
+    <li><b>Codebook scan.</b> 1024 copies, each holding one token for 1 s from standing, in physics: 118 tokens fall; of the rest, 36 lower the pelvis below 0.65 m, 11 below 0.55 m, and 4 do so while staying upright (tilt under 20°). So the codebook contains crouch-like motion, but no single token is a clean deep squat: a crouch-at-goal task will need the planner to chain tokens, and gives a task PPO and the waypoint level cannot do at all.</li>
+  </ol>
+  <p><b>What we learned:</b> on the plain navigation task the token planner ties PPO, but it is behind on stability (falls under pushes), on clean gait (needs a speed cap that costs success) and on sideways motion (no-go zone). All three point at the same cause: the prior's proposals contain few steady, sideways or recovery motions, and the planner can only pick among what is proposed. The next lever is the proposal distribution, not the cost: a smoother expert / codebook, a sideways-aware prior, or distilling the planner's own successful plans back into a proposal network.</p>
+  <p class="vids"><b>Videos in this section.</b> First four (episodes 0, 4, 5, 9): <b>PPO | warmL</b>, both pushed at the same moments; PPO falls in episode 0, warmL falls in 4 and 9. Last three (episodes 0, 1, 3): <b>warmL | warmL + gait costs</b>.</p>
+  <div class="grid" id="navpush"></div>
+  <div class="grid" id="navgait"></div>
 
   <h2>All settings tried (seed 100)</h2>
   <p class="note">Every row is 10 episodes on the same start/goal pairs, S = 128 copies, λ = 1, prior weight 0.01 unless stated. Full per-episode numbers in <code>results/nav_release_summary.md</code>.</p>
@@ -197,7 +213,7 @@
     <li>One scene, short paths (1.8–2.8 m); 30 episodes per headline number.</li>
     <li>Offline: ~50× slower than real time at S = 128; 32 copies keep 9 / 10, so roughly 4× less compute is possible without a large loss.</li>
     <li>Videos are MuJoCo replays of the logged states (Isaac cannot render on our cloud machine); the scanned room is not drawn.</li>
-    <li>Next: obstacles that exist in the simulator (not just in the cost), a crouch-at-goal task, and walking to an object then manipulating it with the released loco-manipulation checkpoint.</li>
+    <li>Next: improve the proposal distribution (the main bottleneck found in Section 6), a crouch-at-goal task that PPO cannot do, obstacles that exist in the simulator, and a sim-to-sim test (plan in Isaac, execute in MuJoCo) before any distillation.</li>
   </ul>
 </main>
 
@@ -246,6 +262,22 @@ const NAVWP = [
   {file:"nav/waypoint/empty_s100_ep1.mp4", cap:"<b>Empty room, episode 1.</b> 2.3 s vs 2.4 s."},
   {file:"nav/waypoint/empty_s100_ep2.mp4", cap:"<b>Empty room, episode 2.</b> 2.0 s vs 2.1 s."},
 ];
+const NAVCARROT = [
+  {file:"nav/round4/carrot_s100_ep0.mp4", cap:"<b>No-go zone, episode 0: waypoint planner | token planner | geometric path + token planner.</b> The waypoint planner arrives in 7.3 s; the plain token planner stalls 2.0 m out; with the geometric carrot the token planner completes the detour and arrives in 6.3 s."},
+  {file:"nav/round4/carrot_s100_ep5.mp4", cap:"<b>Episode 5.</b> Waypoint planner 7.8 s; token planner 1.4 m short; with the carrot still 1.7 m short — it follows the path but too slowly."},
+  {file:"nav/round4/carrot_s100_ep9.mp4", cap:"<b>Episode 9.</b> The waypoint planner fails here (1.7 m short); the carrot-guided token planner arrives in 7.0 s."},
+];
+const NAVPUSH = [
+  {file:"nav/round4/push_s100_ep0.mp4", cap:"<b>Pushes, episode 0: PPO | warmL.</b> Same pushes for both. PPO falls at 2.8 s; warmL rides them out and arrives in 2.8 s."},
+  {file:"nav/round4/push_s100_ep4.mp4", cap:"<b>Episode 4.</b> PPO arrives in 3.5 s; warmL falls at 1.0 s, right after the first push."},
+  {file:"nav/round4/push_s100_ep5.mp4", cap:"<b>Episode 5.</b> Both arrive (PPO 5.3 s, warmL 5.5 s); warmL's peak speed is 2.0 m/s vs 1.2 for PPO."},
+  {file:"nav/round4/push_s100_ep9.mp4", cap:"<b>Episode 9.</b> PPO arrives in 2.4 s; warmL falls at 1.9 s after the second push."},
+];
+const NAVGAIT = [
+  {file:"nav/round4/gait_s100_ep0.mp4", cap:"<b>Gait costs, episode 0: warmL | warmL + speed cap.</b> Both arrive (2.4 s vs 5.0 s); the capped version walks at about 1 m/s with the torso upright."},
+  {file:"nav/round4/gait_s100_ep1.mp4", cap:"<b>Episode 1.</b> warmL 5.1 s; with the cap 6.2 s, steadier but slower."},
+  {file:"nav/round4/gait_s100_ep3.mp4", cap:"<b>Episode 3.</b> warmL arrives in 7.2 s; with the cap it times out 1.25 m short."},
+];
 const NAVSAMP = [
   {file:"nav/round3/samp_s100_ep3.mp4", cap:"<b>Episode 3, 128 | 64 | 32 copies.</b> The hardest goal (2.5 m away). With 128 copies warmL arrives in 7.2 s; with 64 and 32 copies it times out 1.4 m and 1.3 m short."},
   {file:"nav/round3/samp_s100_ep6.mp4", cap:"<b>Episode 6.</b> All three arrive: 128 copies in 2.5 s, 64 in 1.9 s, 32 in 2.9 s."},
@@ -262,7 +294,7 @@ function fill(id, items){
   if (!items.length) { g.innerHTML = '<p class="note">(coming soon)</p>'; return; }
   g.innerHTML = items.map(v => `<figure><video src="videos/${v.file}" controls muted loop playsinline preload="metadata"></video><figcaption>${v.cap}</figcaption></figure>`).join("");
 }
-fill("nav", NAV); fill("navgrid", NAVGRID); fill("navround2", NAVROUND2); fill("navwarm", NAVWARM); fill("navwp", NAVWP); fill("navsamp", NAVSAMP); fill("navnogo3", NAVNOGO3);
+fill("nav", NAV); fill("navgrid", NAVGRID); fill("navround2", NAVROUND2); fill("navwarm", NAVWARM); fill("navwp", NAVWP); fill("navsamp", NAVSAMP); fill("navnogo3", NAVNOGO3); fill("navcarrot", NAVCARROT); fill("navpush", NAVPUSH); fill("navgait", NAVGAIT);
 </script>
 </body>
 </html>

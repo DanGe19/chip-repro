@@ -91,7 +91,8 @@ def main():
     labels = {"mppi_warmL": "Token MPPI + warm start (warmL, no training)", "wp_wpG": "Waypoint MPPI + detour cost (wpG)", "mppi_rec_combo": "Token MPPI combo (no training)", "mppi_narrow": "Token MPPI narrow (no training)", "policy_ppoN": "PPO (no-go zone not seen)", "wp_wpN": "Waypoint MPPI + no-go cost", "wp_wp0": "Waypoint MPPI over frozen PPO", "policy_rec": "PPO (trained)", "mppi_rec_combo": "Token MPPI combo (no training)",
               "mppi_gaitA": "combo + speed cap (gaitA)", "mppi_gaitB": "gaitA + prior w0.1 (gaitB)", "mppi_gaitC": "gaitB + joint-accel (gaitC)",
               "mppi_mixP": "PPO-mixed proposals (mixP)", "mppi_narrow": "narrowed prior (narrow)",
-              "mppi_wL_nogo": "Token MPPI warmL + detour cost", "mppi_wL_S64": "warmL, 64 copies", "mppi_wL_S32": "warmL, 32 copies"}
+              "mppi_wL_nogo": "Token MPPI warmL + detour cost", "mppi_wL_S64": "warmL, 64 copies", "mppi_wL_S32": "warmL, 32 copies",
+              "policy_push_ppo": "PPO + pushes", "mppi_push_wL": "warmL + pushes", "mppi_wL_gait": "warmL + gait costs", "mppi_wL_carrot": "geometric path + token MPPI"}
     want = set(a.grid or []) | set(a.pair or [])
     done = {}
     for npz in sorted(a.records.glob("*.npz")):

@@ -108,3 +108,17 @@ Reading: **first zero-training token-planner setting to match PPO's success rate
 | warmL + no-go zone (r 0.5, midpoint) + geodesic cost | 0/10 | 0 | 0 | all timeouts, end 0.97–2.21 m from goal, closed only 0.1–1.4 m; min clearance to zone edge +0.20–0.31 m (sits at the clearance margin) |
 
 Reading: warm start makes the token planner sample-efficient (S=32 keeps 9/10, ≈4× less compute). With the no-go zone, the token level fails completely where the waypoint level (wpG, same cost) gets 6/10 — the clearest search-level result so far: tie on the original task, command level wins on a new constraint. Hypothesis: 0.8 s token horizon + prior without a "walk sideways around something" mode; waypoint level only chooses direction over 1.5 s and the policy handles locomotion. Possible test: warmL + nogo with longer horizon (H=80) or more iterations.
+
+
+## Round 4 (run 21 Dec, read 22 Dec; seed 100, 10 episodes each)
+
+| setting | success | falls | notes |
+|---|---|---|---|
+| codebook scan (1024 tokens × 1 s from standing, physics) | – | 118 tokens fall | non-fallen: 36 end with pelvis < 0.65 m, 11 < 0.55 m, 4 of those upright (tilt < 20°): crouch-like tokens exist, no single clean squat |
+| PPO + random pushes (0.8 m/s every 1.2 s from 0.8 s) | 9/10 | 1 (ep0 @2.8 s; the log's summary line miscounts it as a timeout) | mean 2.9 s |
+| warmL + same pushes | 7/10 | 2 (ep4 @1.0 s, ep9 @1.9 s) | 1 timeout 0.76 m short; peak speed mean 1.87 m/s (PPO 1.55) |
+| warmL + gait costs (speed cap 1.2, angvel 0.5) | 4/10 | 0 | 6 timeouts 0.3–1.7 m short (ep2 stops at 0.30 m exactly); peak 1.04 m/s, tilt mean 4.1° |
+| geometric carrot (1 m ahead on detour path, margin 0.2) + warmL, no-go zone | 2/10 | 0 | 0 entries; ep0 6.3 s, ep9 7.0 s; others 1.3–2.6 m short |
+| wL_H80, wL_margin | not run | | time/credit budget |
+
+Reading: token planner ties PPO on plain navigation but is behind on robustness (falls under pushes), on clean gait (needs cap → stalls) and on sideways motion (zone). Common cause: proposal distribution lacks steady/sideways/recovery motions. Next lever: proposals, not cost. Ops: wL_carrot took 1h26m (nearly all episodes run the full 8 s); plan 1.5 h per no-go group. Round ran until balance hit $0 → always keep ≥ $3 margin.
