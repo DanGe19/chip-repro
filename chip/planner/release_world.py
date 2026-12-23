@@ -139,6 +139,11 @@ class NavCost:
     # 走快一点：朝目标方向的前进速度有奖（负代价），单位 m/s
     progress_weight: float = 0.0
     # 兜底硬项：骨盆低于 crouch_height 直接重罚（半蹲着挪的局面）
+    # 蹲下任务（crouch-at-goal）：离目标 crouch_target_r 以内时，骨盆高于 crouch_target_h 的部分按 crouch_target_w 罚；
+    # 同时在该范围内不再把骨盆往 nominal_height 拉。成功判定在脚本里（到达 + 保持低姿态）。
+    crouch_target_h: float = 0.0
+    crouch_target_r: float = 0.5
+    crouch_target_w: float = 0.0
     crouch_height: float = 0.0
     crouch_penalty: float = 20.0
     # 最后半米：进入成功圈（dist < reach_radius）每步给负代价，鼓励"真正进圈并待住"，而不是在圈外徘徊
@@ -303,6 +308,10 @@ class ReleaseNavWorld:
         head_err = 1 - torch.cos(torch.atan2(delta[:, 1], delta[:, 0]) - heading)
         h = self.env.robot.data.root_pos_w[:, 2]
         stab = c.height_weight * (h - c.nominal_height).abs() + c.tilt_weight * (self._tilt_deg() / 30.0)
+        if c.crouch_target_w > 0:
+            near = (dist < c.crouch_target_r).float()
+            stab = stab * (1 - near) + near * (c.tilt_weight * (self._tilt_deg() / 30.0)
+                                              + c.crouch_target_w * (h - c.crouch_target_h).clamp_min(0.0))
         if c.crouch_height > 0:
             stab = stab + c.crouch_penalty * (h < c.crouch_height).float()
         dterm = dist if c.dist_power == 1.0 else dist.clamp_min(1e-3).pow(c.dist_power)

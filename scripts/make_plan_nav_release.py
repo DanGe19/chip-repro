@@ -36,6 +36,13 @@ parser.add_argument("--nogo_geo_margin", type=float, default=0.0, help="绕行�
 parser.add_argument("--push_speed", type=float, default=0.0, help=">0：抗干扰测试，每隔 --push_every 秒给骨盆加一个这么大的水平速度（m/s），方向随机")
 parser.add_argument("--push_every", type=float, default=1.2)
 parser.add_argument("--push_start", type=float, default=0.8)
+parser.add_argument("--mppi_exp", action="store_true", help="记录经验库：每次规划的本体感受、目标特征、先验 logits、执行的 token（训练引导头用）")
+parser.add_argument("--guide", type=str, default="", help="引导头权重路径（chip/planner/guide.py）；为空则不用")
+parser.add_argument("--guide_beta", type=float, default=1.0)
+parser.add_argument("--crouch_h", type=float, default=0.0, help=">0：蹲下任务，目标骨盆高度（米）；成功 = 到达且骨盆低于 h+0.05 保持 --crouch_hold 步")
+parser.add_argument("--crouch_r", type=float, default=0.5)
+parser.add_argument("--crouch_w", type=float, default=10.0)
+parser.add_argument("--crouch_hold", type=int, default=25)
 parser.add_argument("--carrot", type=float, default=0.0, help=">0：两层结合，token 规划追沿绕行路径前方这么远（米）的临时目标")
 parser.add_argument("--mppi_steps", type=int, default=400)
 parser.add_argument("--mppi_horizon", type=int, default=30)
@@ -140,7 +147,7 @@ MPPI_BLOCK = '''
                                  speed_cap=args_cli.mppi_speed_cap, speed_weight=args_cli.mppi_speed_weight,
                                  angvel_weight=args_cli.mppi_angvel, jacc_weight=args_cli.mppi_jacc,
                                  height_weight=5.0 * args_cli.mppi_stab_scale, tilt_weight=2.0 * args_cli.mppi_stab_scale,
-                                 nogo_xy=tuple(tuple(args_cli.nogo[i:i + 3]) for i in range(0, len(args_cli.nogo) - 2, 3)), nogo_weight=args_cli.nogo_weight, nogo_geodesic=args_cli.nogo_geodesic, nogo_geo_margin=args_cli.nogo_geo_margin, carrot_lookahead=args_cli.carrot)
+                                 nogo_xy=tuple(tuple(args_cli.nogo[i:i + 3]) for i in range(0, len(args_cli.nogo) - 2, 3)), nogo_weight=args_cli.nogo_weight, nogo_geodesic=args_cli.nogo_geodesic, nogo_geo_margin=args_cli.nogo_geo_margin, carrot_lookahead=args_cli.carrot, crouch_target_h=args_cli.crouch_h, crouch_target_r=args_cli.crouch_r, crouch_target_w=(args_cli.crouch_w if args_cli.crouch_h > 0 else 0.0))
     world = world_mod.ReleaseNavWorld(uenv, cost=nav_cost)
     wp_cfg = wp_mod.WaypointConfig(num_waypoints=args_cli.wp_n, seg_steps=args_cli.wp_seg, exec_steps=args_cli.wp_exec, num_samples=uenv.num_envs,
                                    iters=args_cli.wp_iters, lam=args_cli.wp_lam, r_min=args_cli.wp_rmin, r_max=args_cli.wp_rmax, theta_max_deg=args_cli.wp_theta,
@@ -153,6 +160,12 @@ MPPI_BLOCK = '''
                               prior_temperature=args_cli.mppi_prior_temp,
                               policy_samples=args_cli.mppi_policy_samples, policy_temperature=args_cli.mppi_policy_temp,
                               warm_frac=args_cli.mppi_warm_frac, warm_keep=args_cli.mppi_warm_keep)
+    prior_logits_raw = prior_logits
+    if args_cli.guide:
+        guide_mod = _load(repro / "chip/planner/guide.py", "repro_guide")
+        _head = guide_mod.GuideHead.load(args_cli.guide, device=dev)
+        prior_logits = guide_mod.guided_logits(prior_logits_raw, _head, args_cli.guide_beta)
+        print(f"[mppi] 引导头 {args_cli.guide} beta={args_cli.guide_beta}", flush=True)
     planner = mppi_mod.TokenMPPI(cfg, prior_logits, decode, K, device=dev,
                                  policy_logits=policy_logits if args_cli.mppi_policy_samples > 0 else None)
 
@@ -245,6 +258,8 @@ MPPI_BLOCK = '''
             rec._capture_frame()
         push_rng = np.random.RandomState(1000 + args_cli.mppi_seed + ep)   # 同一局所有方法受到相同的推
         n_push = 0
+        exp_prop, exp_tgt, exp_lg, exp_tok = [], [], [], []
+        crouch_cnt, crouch_ok = 0, False
         for t in range(args_cli.mppi_steps):
             if args_cli.push_speed > 0:
                 _ts = t * world.dt - args_cli.push_start
@@ -256,7 +271,14 @@ MPPI_BLOCK = '''
             if args_cli.mppi_mode == "mppi":
                 if t % cfg.token_repeat == 0:
                     world.update_carrot()
+                    if args_cli.mppi_exp:
+                        _o = world.prop(); _lg = prior_logits_raw({k: v[:1] for k, v in _o.items()})[0]
+                        exp_prop.append(_o["prop"][0].reshape(-1).float().cpu().numpy())
+                        exp_tgt.append(_o["target_location"][0].reshape(-1).float().cpu().numpy())
+                        exp_lg.append(_lg.float().cpu().numpy().astype(np.float16))
                     res = planner.plan(world); tok = res.token
+                    if args_cli.mppi_exp:
+                        exp_tok.append(int(tok))
                     info = {"best": round(res.best_cost, 3), "ess": round(res.ess, 1), "src": res.best_src}
                     if getattr(world, "_carrot", None) is not None:
                         info["carrot"] = [round(v, 2) for v in world._carrot]
@@ -292,10 +314,20 @@ MPPI_BLOCK = '''
                 print(f"[mppi] ep{ep} t={t * world.dt:5.2f}s dist {r['dist']:.2f} h {r['height']:.2f} {info}  ({time.time() - t0:.0f}s)", flush=True)
             if r["fallen"]:
                 outcome = "fell"; break
-            if r["dist"] < 0.3:
+            if args_cli.crouch_h > 0:
+                crouch_cnt = crouch_cnt + 1 if (r["dist"] < 0.3 and r["height"] < args_cli.crouch_h + 0.05) else 0
+                if crouch_cnt >= args_cli.crouch_hold:
+                    outcome = "success"; crouch_ok = True; break
+            elif r["dist"] < 0.3:
                 outcome = "success"; break
         if rec is not None:
             rec.stop_recording()
+        if args_cli.mppi_exp and exp_tok:
+            _eo = Path(args_cli.mppi_out) / "records"; _eo.mkdir(parents=True, exist_ok=True)
+            _pk = max(float(x.get("speed", 0.0)) for x in log) if log and "speed" in log[0] else float("nan")
+            np.savez_compressed(_eo / f"exp_{args_cli.mppi_mode}{args_cli.mppi_tag}_s{args_cli.mppi_seed}_ep{ep}.npz",
+                                prop=np.stack(exp_prop), tgt=np.stack(exp_tgt), prior_logits=np.stack(exp_lg),
+                                token=np.array(exp_tok), outcome=outcome, peak_speed=_pk, seed=args_cli.mppi_seed, ep=ep)
         if args_cli.mppi_record and rec_rp:
             _out = Path(args_cli.mppi_out) / "records"; _out.mkdir(parents=True, exist_ok=True)
             np.savez(_out / f"{args_cli.mppi_mode}{args_cli.mppi_tag}_s{args_cli.mppi_seed}_ep{ep}.npz",
@@ -307,15 +339,22 @@ MPPI_BLOCK = '''
         gait = {"max_speed": max(sp), "end_speed": sum(sp[-10:]) / max(1, len(sp[-10:])), "max_tilt_deg": max(ti), "mean_tilt_deg": sum(ti) / max(1, len(ti))}
         results.append({"episode": ep, "outcome": outcome, "time_s": log[-1]["t"], "start_dist": log[0]["dist"], "final_dist": log[-1]["dist"],
                         "wall_s": round(time.time() - t0, 1), **gait, "best_src": src_count, "nogo_steps": nogo_steps, "pushes": n_push,
-                        "nogo": list(world.cost.nogo_xy), "log": log})
+                        "nogo": list(world.cost.nogo_xy), "log": log,
+                        "min_height": min(e.get("height", 9.0) for e in log), "reached": any(e["dist"] < 0.3 for e in log), "crouch_ok": crouch_ok})
         src_str = (" 最优来源 " + "/".join(f"{k}{v}" for k, v in sorted(src_count.items()))) if src_count else ""
         if world.cost.nogo_xy:
             src_str += f" 闯禁区 {nogo_steps} 步"
+        if args_cli.crouch_h > 0:
+            src_str += f" 到达 {'是' if results[-1]['reached'] else '否'} 最低骨盆 {results[-1]['min_height']:.2f} m 蹲稳 {'是' if crouch_ok else '否'}"
         print(f"[mppi] ep{ep} 结果: {outcome} 用时 {log[-1]['t']:.2f}s 起点距 {log[0]['dist']:.2f} m 终点距 {log[-1]['dist']:.2f} m "
               f"| 峰速 {gait['max_speed']:.2f} 末速 {gait['end_speed']:.2f} m/s 倾角 max {gait['max_tilt_deg']:.0f}° 均 {gait['mean_tilt_deg']:.1f}°{src_str}（墙钟 {time.time() - t0:.0f}s）", flush=True)
 
     n = len(results); succ = [r for r in results if r["outcome"] == "success"]
+    if args_cli.crouch_h > 0:
+        print(f"[mppi] 蹲下任务: 到达目标 {sum(r['reached'] for r in results)}/{n}，到达且蹲稳 {sum(r['crouch_ok'] for r in results)}/{n}，"
+              f"最低骨盆高度均值 {sum(r['min_height'] for r in results) / max(1, n):.2f} m", flush=True)
     summary = {"mode": args_cli.mppi_mode, "episodes": n, "success": len(succ), "fell": sum(r["outcome"] == "fell" for r in results),
+               "crouch_reached": sum(r["reached"] for r in results), "crouch_ok": sum(r["crouch_ok"] for r in results),
                "timeout": sum(r["outcome"] == "timeout" for r in results),
                "mean_time_success_s": (sum(r["time_s"] for r in succ) / len(succ)) if succ else None,
                "mean_max_speed": sum(r["max_speed"] for r in results) / n, "mean_max_tilt_deg": sum(r["max_tilt_deg"] for r in results) / n,
