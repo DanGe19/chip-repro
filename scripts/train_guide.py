@@ -20,9 +20,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from chip.planner.guide import GuideHead
 
 
-def load(records: str, max_speed: float, allow_outcomes=("success",)):
+def load(records: str, max_speed: float, allow_outcomes=("success",), pattern="exp_*.npz"):
     eps = []
-    for f in sorted(glob.glob(os.path.join(records, "exp_*.npz"))):
+    for f in sorted(glob.glob(os.path.join(records, pattern))):
         d = np.load(f, allow_pickle=True)
         if str(d["outcome"]) not in allow_outcomes or float(d["peak_speed"]) > max_speed or len(d["token"]) == 0:
             continue
@@ -37,9 +37,10 @@ def main():
     ap.add_argument("--hidden", type=int, default=256); ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--wd", type=float, default=1e-4); ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--beta", type=float, default=1.0, help="训练时 logits = prior + beta * head；部署时用同样的 beta")
+    ap.add_argument("--pattern", type=str, default="exp_*.npz", help="经验库文件匹配模式（默认全部；用 'exp_mppi_exp_*.npz' 只取走路局）")
     a = ap.parse_args()
     torch.manual_seed(a.seed); rng = np.random.RandomState(a.seed)
-    eps = load(a.records, a.max_speed)
+    eps = load(a.records, a.max_speed, pattern=a.pattern)
     if len(eps) < 3:
         print(f"经验库太小：{len(eps)} 局可用"); return
     rng.shuffle(eps); n_val = max(1, len(eps) // 10)
