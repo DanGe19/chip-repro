@@ -14,7 +14,7 @@ GUIDE=/data/inspect/guide/guide_r6.pt
 mkdir -p /data/inspect/guide
 if [ ! -f "$GUIDE" ]; then
   echo "== train_guide $(date)"
-  /data/IsaacLab/isaaclab.sh -p scripts/train_guide.py --records /data/inspect/nav_release/records --out "$GUIDE" --max_speed 1.6 --epochs 40 --pattern 'exp_mppi_exp_*.npz' > /data/inspect/r7_train_guide.log 2>&1
+  /data/IsaacLab/isaaclab.sh -p /data/chip-repro/scripts/train_guide.py --records /data/inspect/nav_release/records --out "$GUIDE" --max_speed 1.6 --epochs 40 --pattern 'exp_mppi_exp_*.npz' > /data/inspect/r7_train_guide.log 2>&1
   grep -v '^\[INFO\]' /data/inspect/r7_train_guide.log | tail -6
 fi
 [ -f "$GUIDE" ] || { echo "引导头训练失败，停止"; runpodctl stop pod "$RUNPOD_POD_ID"; exit 1; }

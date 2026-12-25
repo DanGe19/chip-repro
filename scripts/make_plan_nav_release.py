@@ -36,7 +36,7 @@ parser.add_argument("--nogo_geo_margin", type=float, default=0.0, help="绕行�
 parser.add_argument("--push_speed", type=float, default=0.0, help=">0：抗干扰测试，每隔 --push_every 秒给骨盆加一个这么大的水平速度（m/s），方向随机")
 parser.add_argument("--push_every", type=float, default=1.2)
 parser.add_argument("--push_start", type=float, default=0.8)
-parser.add_argument("--mppi_exp", action="store_true", help="记录经验库：每次规划的本体感受、目标特征、先验 logits、执行的 token（训练引导头用）")
+parser.add_argument("--mppi_exp", action="store_true", help="记录经验库：每次规划的本体感受、目标特征、先验 logits、执行的 token、以及 MPPI 第一步加权分布 q0 与各候选的首 token/代价（软标签，训练引导头用）")
 parser.add_argument("--guide", type=str, default="", help="引导头权重路径（chip/planner/guide.py）；为空则不用")
 parser.add_argument("--guide_beta", type=float, default=1.0)
 parser.add_argument("--crouch_h", type=float, default=0.0, help=">0：蹲下任务，目标骨盆高度（米）；成功 = 到达且骨盆低于 h+0.05 保持 --crouch_hold 步")
@@ -258,7 +258,7 @@ MPPI_BLOCK = '''
             rec._capture_frame()
         push_rng = np.random.RandomState(1000 + args_cli.mppi_seed + ep)   # 同一局所有方法受到相同的推
         n_push = 0
-        exp_prop, exp_tgt, exp_lg, exp_tok = [], [], [], []
+        exp_prop, exp_tgt, exp_lg, exp_tok, exp_q0, exp_stok, exp_scost = [], [], [], [], [], [], []
         crouch_cnt, crouch_ok = 0, False
         for t in range(args_cli.mppi_steps):
             if args_cli.push_speed > 0:
@@ -279,6 +279,10 @@ MPPI_BLOCK = '''
                     res = planner.plan(world); tok = res.token
                     if args_cli.mppi_exp:
                         exp_tok.append(int(tok))
+                        # 软标签：规划器对第一步 token 的加权分布 q0（S 条候选按代价加权），以及每条候选的首 token 与代价
+                        exp_q0.append(res.q0.float().cpu().numpy().astype(np.float16))
+                        exp_stok.append(res.traj_tokens[:, 0].cpu().numpy().astype(np.int16))
+                        exp_scost.append(res.costs.float().cpu().numpy().astype(np.float32))
                     info = {"best": round(res.best_cost, 3), "ess": round(res.ess, 1), "src": res.best_src}
                     if getattr(world, "_carrot", None) is not None:
                         info["carrot"] = [round(v, 2) for v in world._carrot]
@@ -327,7 +331,8 @@ MPPI_BLOCK = '''
             _pk = max(float(x.get("speed", 0.0)) for x in log) if log and "speed" in log[0] else float("nan")
             np.savez_compressed(_eo / f"exp_{args_cli.mppi_mode}{args_cli.mppi_tag}_s{args_cli.mppi_seed}_ep{ep}.npz",
                                 prop=np.stack(exp_prop), tgt=np.stack(exp_tgt), prior_logits=np.stack(exp_lg),
-                                token=np.array(exp_tok), outcome=outcome, peak_speed=_pk, seed=args_cli.mppi_seed, ep=ep)
+                                token=np.array(exp_tok), q0=np.stack(exp_q0), samp_tok=np.stack(exp_stok), samp_cost=np.stack(exp_scost),
+                                outcome=outcome, peak_speed=_pk, seed=args_cli.mppi_seed, ep=ep)
         if args_cli.mppi_record and rec_rp:
             _out = Path(args_cli.mppi_out) / "records"; _out.mkdir(parents=True, exist_ok=True)
             np.savez(_out / f"{args_cli.mppi_mode}{args_cli.mppi_tag}_s{args_cli.mppi_seed}_ep{ep}.npz",
