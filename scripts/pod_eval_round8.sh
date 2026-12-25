@@ -5,6 +5,12 @@
 #   3) g_s100 / g_push / g_S32：引导头 + warmL 验证                                    ~35+35+20 min
 # 预算 4 h；全部结束自动关机。余额需 >= $4。
 set -u
+# 新 Pod 的容器是全新的：Isaac Lab 的 CHIP 任务注册、依赖都要重做（否则实验会在启动时静默退出）
+if [ ! -f /tmp/.pod_setup_done ]; then
+  cd /data/chip-repro && bash scripts/pod_setup_chip_release.sh > /data/inspect/setup_$(date +%s).log 2>&1
+  (cd /data/IsaacLab && ./isaaclab.sh --install none >> /data/inspect/setup_last.log 2>&1)
+  touch /tmp/.pod_setup_done
+fi
 cd /data/chip-repro && git checkout -- . 2>/dev/null; git pull -q --no-rebase --no-edit; /data/IsaacLab/isaaclab.sh -p scripts/make_plan_nav_release.py --release /data/chip_release
 cd /data/chip_release
 COMMON="--test --task Unitree-G1-SceneNavigation-Play-v0 --cfg_train vq_prior_ppo_nav --checkpoint checkpoints/navigation.pth env.enable_depthmap=false env.scene.env_spacing=0.0 --headless --mppi_steps 400 --mppi_episodes 10 --mppi_record"

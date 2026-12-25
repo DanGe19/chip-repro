@@ -395,6 +395,9 @@ def main():
     src = src[:j] + MPPI_BLOCK + "\n\n" + src[k:]
     if "from pathlib import Path" not in src:
         src = "from pathlib import Path\n" + src
+    # 3) 他们的入口是 try: main() finally: simulation_app.close()，close() 会在异常回溯打印前退出进程，报错被吞；先打印再关
+    src = src.replace("    try:\n        main()\n    finally:",
+                      "    try:\n        main()\n    except BaseException:\n        import traceback, sys; traceback.print_exc(); sys.stdout.flush(); sys.stderr.flush(); raise\n    finally:")
     dst = a.release / "scripts/rl_games/plan_nav_mppi.py"
     dst.write_text(src)
     print("写入", dst)
